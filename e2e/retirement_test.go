@@ -3,7 +3,9 @@
 package e2e
 
 import (
+	"bufio"
 	"bytes"
+	"context"
 	"crypto/sha1"
 	"encoding/base64"
 	"encoding/hex"
@@ -64,35 +66,39 @@ func (c *retirementClient) sync(t *testing.T, base string) error {
 		if len(lines) == 0 || lines[len(lines)-1].Type != "SyncCompleteV1" {
 			return io.ErrUnexpectedEOF
 		}
-		for _, line := range lines {
-			id, _ := line.Data["id"].(string)
-			switch line.Type {
-			case "AssetV1", "AssetV2", "PartnerAssetV1", "PartnerAssetV2":
-				c.rows[id] = line
-				if line.Data["deletedAt"] != nil {
-					c.observeDelete("trash", id, strings.HasPrefix(line.Type, "Partner"))
-				}
-			case "AssetDeleteV1", "PartnerAssetDeleteV1":
-				id, _ = line.Data["assetId"].(string)
-				c.observeDelete("purge", id, line.Type == "PartnerAssetDeleteV1")
-				delete(c.rows, id)
-				delete(c.markers, id)
-			case "AssetMetadataV1", "AssetMetadataDeleteV1":
-				if line.Data["key"] != "immich-optimizer" {
-					continue
-				}
-				id, _ = line.Data["assetId"].(string)
-				if line.Type == "AssetMetadataDeleteV1" {
-					delete(c.markers, id)
-				} else {
-					c.markers[id], _ = line.Data["value"].(map[string]any)
-				}
-			}
-		}
+		c.apply(lines)
 		ackAll(t, c.user, base, lines)
 		return nil
 	}
 	return fmt.Errorf("repeated sync reset")
+}
+
+func (c *retirementClient) apply(lines []streamLine) {
+	for _, line := range lines {
+		id, _ := line.Data["id"].(string)
+		switch line.Type {
+		case "AssetV1", "AssetV2", "PartnerAssetV1", "PartnerAssetV2":
+			c.rows[id] = line
+			if line.Data["deletedAt"] != nil {
+				c.observeDelete("trash", id, strings.HasPrefix(line.Type, "Partner"))
+			}
+		case "AssetDeleteV1", "PartnerAssetDeleteV1":
+			id, _ = line.Data["assetId"].(string)
+			c.observeDelete("purge", id, line.Type == "PartnerAssetDeleteV1")
+			delete(c.rows, id)
+			delete(c.markers, id)
+		case "AssetMetadataV1", "AssetMetadataDeleteV1":
+			if line.Data["key"] != "immich-optimizer" {
+				continue
+			}
+			id, _ = line.Data["assetId"].(string)
+			if line.Type == "AssetMetadataDeleteV1" {
+				delete(c.markers, id)
+			} else {
+				c.markers[id], _ = line.Data["value"].(map[string]any)
+			}
+		}
+	}
 }
 
 func (c *retirementClient) observeDelete(kind, id string, partner bool) {
@@ -183,6 +189,97 @@ func (c *retirementClient) aliasBeforeCheckpoint(old string) bool {
 		}
 	}
 	return false
+}
+
+// The real app applies each callback's contiguous same-type batches before
+// acknowledging their last token. Its callback batch size is configurable.
+// Deliver one complete line per callback here to exercise a boundary that
+// may also occur inside a larger real mobile callback window.
+type retirementFaultPhase string
+
+const (
+	retirementBeforeApply retirementFaultPhase = "before apply"
+	retirementBeforeACK   retirementFaultPhase = "after apply before ACK"
+	retirementLostACK     retirementFaultPhase = "server committed ACK, response lost"
+)
+
+// Disconnect an actual HTTP stream at the selected line, preserving the
+// client model's already-applied rows and the server's real checkpoints.
+// A committed-ACK fault discards a successful upstream response at the
+// client boundary. This models ambiguity, not a physical radio handover.
+func (c *retirementClient) interrupt(t *testing.T, base, typ, id string, phase retirementFaultPhase) string {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.DisableKeepAlives = true
+	defer transport.CloseIdleConnections()
+	client := &http.Client{Transport: transport, Timeout: 30 * time.Second}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"/api/sync/stream", strings.NewReader(retirementSyncRequest))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/jsonlines+json")
+	req.Header.Set(c.user.session[0], c.user.session[1])
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("interrupted sync HTTP %d", resp.StatusCode)
+	}
+	sc := bufio.NewScanner(resp.Body)
+	sc.Buffer(make([]byte, 64<<10), 16<<20)
+	for sc.Scan() {
+		var line streamLine
+		if err := json.Unmarshal(sc.Bytes(), &line); err != nil {
+			t.Fatal(err)
+		}
+		if line.Type == "SyncResetV1" {
+			t.Fatal("unexpected reset during interruption fixture")
+		}
+		target := line.Type == typ && line.Data["assetId"] == id
+		if target && phase == retirementBeforeApply {
+			cancel()
+			return line.Ack
+		}
+		c.apply([]streamLine{line})
+		if target && phase == retirementBeforeACK {
+			cancel()
+			return line.Ack
+		}
+		if line.Ack != "" {
+			body, err := json.Marshal(map[string][]string{"acks": {line.Ack}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			ack, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"/api/sync/ack", bytes.NewReader(body))
+			if err != nil {
+				t.Fatal(err)
+			}
+			ack.Header.Set("Content-Type", "application/json")
+			ack.Header.Set(c.user.session[0], c.user.session[1])
+			answer, err := client.Do(ack)
+			if err != nil {
+				t.Fatal(err)
+			}
+			status := answer.StatusCode
+			answer.Body.Close()
+			if status >= 300 {
+				t.Fatalf("interrupted sync ACK HTTP %d", status)
+			}
+		}
+		if target && phase == retirementLostACK {
+			// The successful response is intentionally not delivered to the
+			// modeled client. Verify persistence independently after reconnect.
+			cancel()
+			return line.Ack
+		}
+	}
+	t.Fatalf("interruption boundary not observed: %s (%v)", typ, sc.Err())
+	return ""
 }
 
 func syntheticPNG(t *testing.T) (string, []byte, string, string) {
@@ -383,6 +480,16 @@ func TestRetirementSyncBaseline(t *testing.T) {
 	if !slices.Equal(preConversion.matches(sum, false), []string{old}) {
 		t.Fatal("pre-conversion session did not establish the old remote row")
 	}
+	// Independent sessions for each mobile interruption. All start with
+	// the original in their local/remote association before conversion.
+	networkBefore := make([]*retirementClient, 4)
+	for i := range networkBefore {
+		networkBefore[i] = retirementFresh(t, u, experiment)
+		networkBefore[i].local = sum
+		if !slices.Equal(networkBefore[i].matches(sum, false), []string{old}) {
+			t.Fatal("pre-conversion network fixture did not establish original")
+		}
+	}
 	check("library original preview available before tagging", u.waitReady(t, old).Thumbhash != nil)
 	check("library tag request accepted", retirementTag(t, u, old))
 	experiment = retirementRestart(t, name)
@@ -427,6 +534,14 @@ func TestRetirementSyncBaseline(t *testing.T) {
 	postConversion.local = sum
 	if !slices.Equal(postConversion.matches(sum, false), active) || postConversion.has(old) {
 		t.Fatal("post-conversion session did not establish only the active alias")
+	}
+	networkAfter := make([]*retirementClient, 2)
+	for i := range networkAfter {
+		networkAfter[i] = retirementFresh(t, u, experiment)
+		networkAfter[i].local = sum
+		if !slices.Equal(networkAfter[i].matches(sum, false), active) || networkAfter[i].has(old) {
+			t.Fatal("post-conversion network fixture did not establish successor")
+		}
 	}
 	retirementDelete(t, u, next, false)
 	check("intentional trash of replacement still propagates", protected.wait(t, experiment, func() bool { return protected.trashed(next) && protected.trashed(activeAlias) }))
@@ -558,4 +673,69 @@ func TestRetirementSyncBaseline(t *testing.T) {
 			t.Fatal("acknowledged terminal deletion repeated")
 		}
 	})
+
+	// Mobile fault injection against actual stream/ACK endpoints. Each case
+	// has a separate session and starts with its own durable sync cursor.
+	oldAlias := old[:19] + string(map[byte]byte{'8': 'c', '9': 'd', 'a': 'e', 'b': 'f'}[old[19]]) + old[20:]
+	for i, tc := range []struct {
+		name, target string
+		phase        retirementFaultPhase
+	}{
+		{"disconnect after synthetic alias ACK", oldAlias, retirementLostACK},
+		{"disconnect before applying retired original", old, retirementBeforeApply},
+		{"disconnect after applying retired original before ACK", old, retirementBeforeACK},
+		{"retired original ACK committed but response lost", old, retirementLostACK},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			device := networkBefore[i]
+			before := device.savedACKs(t)["AssetDeleteV1"]
+			token := device.interrupt(t, experiment, "PartnerAssetDeleteV1", tc.target, tc.phase)
+			saved := device.savedACKs(t)["AssetDeleteV1"]
+			want := before
+			if tc.target == old && tc.phase == retirementLostACK {
+				want = token
+			}
+			wantOld := tc.target == oldAlias || tc.phase == retirementBeforeApply
+			if saved != want || device.has(old) != wantOld || len(device.candidates) != 0 {
+				t.Fatal("interruption changed retired-copy state or genuine cursor unexpectedly")
+			}
+			t.Logf("mobile interruption: %s; old row retained=%t; own delete ACK advanced=%t; deletion candidates=%d", tc.phase, device.has(old), saved != before, len(device.candidates))
+			device.syncNow(t, experiment)
+			if device.has(old) || device.has(next) || device.has(activeAlias) || len(device.candidates) != 0 || !slices.Equal(device.matches(sum, true), []string{second}) || !device.checkpoint(t, "AssetDeleteV1") {
+				t.Fatal("reconnect did not retire stale rows safely and complete")
+			}
+			device.syncNow(t, experiment)
+			if len(device.candidates) != 0 {
+				t.Fatal("reconnect replayed an unintended deletion")
+			}
+			t.Log("mobile reconnect complete; independent backup retained; no local delete candidate")
+		})
+	}
+	for i, phase := range []retirementFaultPhase{retirementBeforeACK, retirementLostACK} {
+		t.Run("successor real-to-alias boundary "+string(phase), func(t *testing.T) {
+			device := networkAfter[i]
+			before := device.savedACKs(t)["AssetDeleteV1"]
+			token := device.interrupt(t, experiment, "AssetDeleteV1", next, phase)
+			saved := device.savedACKs(t)["AssetDeleteV1"]
+			want := before
+			if phase == retirementLostACK {
+				want = token
+			}
+			if saved != want || device.has(next) || !device.has(activeAlias) || len(device.candidates) != 0 {
+				t.Fatal("interruption did not establish real-to-alias boundary")
+			}
+			t.Logf("mobile interruption: %s; alias still present=%t; own delete ACK advanced=%t", phase, device.has(activeAlias), saved != before)
+			device.syncNow(t, experiment)
+			t.Logf("mobile reconnect: alias still present=%t; deletion candidates=%d", device.has(activeAlias), len(device.candidates))
+			if device.has(activeAlias) || !slices.Equal(device.candidates, []retirementEvent{{"purge", activeAlias}}) || !slices.Equal(device.matches(sum, true), []string{second}) {
+				t.Fatal("reconnect skipped successor alias deletion or changed independent backup")
+			}
+			device.candidates = nil
+			device.syncNow(t, experiment)
+			if len(device.candidates) != 0 {
+				t.Fatal("reconnect replayed an acknowledged deletion")
+			}
+		})
+	}
+
 }
