@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -18,24 +19,39 @@ import (
 	"github.com/miguelangel-nubla/immich-optimizer/internal/adapter/immich"
 )
 
-func (s *Server) retirementDecisionFor(ctx context.Context, h http.Header, owner, id string) retirementDecision {
+func (s *Server) retirementIndexSnapshot() retirementIndex {
 	if s.cfg.Audit == nil {
-		return retirementUnresolved
+		return nil
 	}
 	f, err := os.Open(s.cfg.Audit.Path())
 	if err != nil {
-		return retirementUnresolved
+		return nil
 	}
 	defer f.Close()
 	st, err := f.Stat()
 	if err != nil || st.Size() > 64<<20 {
-		return retirementUnresolved
+		return nil
 	}
 	idx, err := readRetirementIndex(io.NewSectionReader(f, 0, st.Size()))
 	if err != nil {
+		return nil
+	}
+	return idx
+}
+
+func (s *Server) retirementDecisionFor(ctx context.Context, h http.Header, owner, id string) retirementDecision {
+	idx := s.retirementIndexSnapshot()
+	if idx == nil {
 		return retirementUnresolved
 	}
 	return idx.decide(owner, id, func(assetID string) (retirementAssetSnapshot, error) {
+		return s.retirementSnapshot(ctx, h, assetID)
+	})
+}
+
+func (s *Server) retirementTerminalSuccessor(ctx context.Context, h http.Header, owner, id string) string {
+	idx := s.retirementIndexSnapshot()
+	return idx.terminalSuccessor(owner, id, func(assetID string) (retirementAssetSnapshot, error) {
 		return s.retirementSnapshot(ctx, h, assetID)
 	})
 }
@@ -90,7 +106,55 @@ func (s *Server) retirementSnapshot(ctx context.Context, h http.Header, id strin
 type retirementStreamWriter struct {
 	owner                   string
 	resolve                 func(string, string) retirementDecision
+	terminal                func(string, string) string
 	lastType, lastNamespace string
+	pending                 []retirementBufferedEvent
+	pendingNext             string
+	pendingBytes            int
+}
+
+type retirementBufferedEvent struct {
+	raw    []byte
+	extras [][]byte
+}
+
+// Only genuine own-delete events from the upstream stream can be evidence.
+// Neither a partner event nor a synthetic alias/ACK can confirm retirement.
+func retirementOwnDeleteID(raw []byte) string {
+	var l syncLine
+	var d struct {
+		AssetID string `json:"assetId"`
+	}
+	if json.Unmarshal(raw, &l) != nil || l.Type != "AssetDeleteV1" || !strings.HasPrefix(l.Ack, "AssetDeleteV1|") || json.Unmarshal(l.Data, &d) != nil || hiddenID(d.AssetID) == "" {
+		return ""
+	}
+	return d.AssetID
+}
+
+// Buffer only an unresolved terminal candidate and the following own deletes,
+// bounded to prevent an unbounded wait or allocation. Keep all ACKs in order.
+// No old event is released until the successor's genuine deletion is observed.
+func (p *retirementStreamWriter) buffer(raw []byte, extras [][]byte) error {
+	if len(p.pending) >= 4096 {
+		return errRetirementUnresolved
+	}
+	size := len(raw)
+	for _, b := range extras {
+		size += len(b)
+	}
+	if size > 4<<20-p.pendingBytes {
+		return errRetirementUnresolved
+	}
+	p.pendingBytes += size
+	p.pending = append(p.pending, retirementBufferedEvent{raw: raw, extras: extras})
+	return nil
+}
+
+func (p *retirementStreamWriter) finish() error {
+	if len(p.pending) != 0 {
+		return errRetirementUnresolved
+	}
+	return nil
 }
 
 func retirementNamespace(ack string) string {
@@ -103,8 +167,10 @@ func (p *retirementStreamWriter) emit(w io.Writer, b []byte) error {
 	var l syncLine
 	if json.Unmarshal(b, &l) == nil {
 		ns := retirementNamespace(l.Ack)
-		partner := l.Type == "PartnerAssetV1" || l.Type == "PartnerAssetV2" || l.Type == "PartnerAssetDeleteV1"
-		if partner && l.Type == p.lastType && ns != p.lastNamespace {
+		// Native own deletes also need a fence when a synthetic alias
+		// and a genuine upstream event share the displayed type.
+		fenced := l.Type == "PartnerAssetV1" || l.Type == "PartnerAssetV2" || l.Type == "PartnerAssetDeleteV1" || l.Type == "AssetDeleteV1"
+		if fenced && l.Type == p.lastType && ns != p.lastNamespace {
 			fence := encodeLine(syncLine{Type: "SyncAckV1", Data: json.RawMessage(`{}`), Ack: hiddenAckPrefix + "retirement-fence"})
 			if _, err := w.Write(fence); err != nil {
 				return err
@@ -118,11 +184,81 @@ func (p *retirementStreamWriter) emit(w io.Writer, b []byte) error {
 	return err
 }
 func (p *retirementStreamWriter) write(w io.Writer, raw []byte, extras [][]byte) error {
-	rewritten, changed, err := rewriteRetirementLine(raw, p.owner, p.resolve)
+	id := retirementOwnDeleteID(raw)
+	if len(p.pending) != 0 {
+		if id == "" {
+			return errRetirementUnresolved
+		}
+		if err := p.buffer(raw, extras); err != nil {
+			return err
+		}
+		if id != p.pendingNext {
+			return nil
+		}
+		events := p.pending
+		old := retirementOwnDeleteID(events[0].raw)
+		p.pending, p.pendingNext, p.pendingBytes = nil, "", 0
+		// The original is a redundant retired copy, not a local deletion
+		// command. The successor remains an ordinary own-delete event.
+		resolve := func(owner, id string) retirementDecision {
+			if owner == p.owner && id == old {
+				return retirementConfirmed
+			}
+			return p.resolve(owner, id)
+		}
+		if err := p.writeResolved(w, events[0].raw, events[0].extras, resolve); err != nil {
+			return err
+		}
+		for _, event := range events[1:] {
+			if err := p.write(w, event.raw, event.extras); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	err := p.writeResolved(w, raw, extras, p.resolve)
+	if !errors.Is(err, errRetirementUnresolved) || id == "" || p.terminal == nil {
+		return err
+	}
+	next := p.terminal(p.owner, id)
+	if next == "" || next == id {
+		return err
+	}
+	p.pendingNext = next
+	return p.buffer(raw, extras)
+}
+
+func (p *retirementStreamWriter) writeResolved(w io.Writer, raw []byte, extras [][]byte, resolve func(string, string) retirementDecision) error {
+	rewritten, changed, err := rewriteRetirementLine(raw, p.owner, resolve)
 	if err != nil {
 		return err
 	}
 	if !changed {
+		// The stock own-delete injection sends the real row first and
+		// shares its ACK with the alias. A mobile callback can ACK only
+		// the real row before losing connectivity. In that case the
+		// server will not replay the alias deletion on reconnect.
+		// Emit only the corresponding synthetic delete first, with a
+		// proxy-only ACK; keep intentional deletion semantics unchanged.
+		id := retirementOwnDeleteID(raw)
+		if id != "" {
+			var after [][]byte
+			for _, b := range extras {
+				var l syncLine
+				var d struct {
+					AssetID string `json:"assetId"`
+				}
+				if json.Unmarshal(b, &l) == nil && l.Type == "AssetDeleteV1" && json.Unmarshal(l.Data, &d) == nil && d.AssetID == hiddenID(id) {
+					l.Ack = hiddenAckPrefix + "own-delete-alias|" + id
+					if err := p.emit(w, encodeLine(l)); err != nil {
+						return err
+					}
+				} else {
+					after = append(after, b)
+				}
+			}
+			extras = after
+		}
 		if err := p.emit(w, raw); err != nil {
 			return err
 		}

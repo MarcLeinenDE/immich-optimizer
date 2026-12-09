@@ -119,6 +119,29 @@ func (idx retirementIndex) decide(owner, old string, read func(string) (retireme
 	return retirementConfirmed
 }
 
+// terminalSuccessor identifies a candidate, not an authorization to rewrite.
+// Two absent snapshots alone are ambiguous (including access failures). Only
+// a matching pair of genuine own-delete stream events may confirm this case.
+func (idx retirementIndex) terminalSuccessor(owner, old string, read func(string) (retirementAssetSnapshot, error)) string {
+	p, ok := idx[retirementKey{owner, old}]
+	if !ok || !p.complete || p.ambiguous || !validRetirementHash(p.originalHash) || !validRetirementHash(p.convertedHash) || p.originalHash == p.convertedHash || read == nil {
+		return ""
+	}
+	// A successor that is itself retired is outside the single-hop experiment.
+	if _, chained := idx[retirementKey{owner, p.next}]; chained {
+		return ""
+	}
+	previous, err := read(old)
+	if err != nil || previous.exists {
+		return ""
+	}
+	next, err := read(p.next)
+	if err != nil || next.exists {
+		return ""
+	}
+	return p.next
+}
+
 var errRetirementUnresolved = errors.New("optimizer retirement evidence unresolved")
 
 // Translate one line before it is sent to the mobile client. Existing app

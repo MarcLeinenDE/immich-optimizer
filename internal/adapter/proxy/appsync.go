@@ -487,6 +487,9 @@ func (in *syncInjector) copyStream(w io.Writer, r io.Reader, flush func()) error
 		if err != nil {
 			flush()
 			if errors.Is(err, io.EOF) {
+				if in.retirement != nil {
+					return in.retirement.finish()
+				}
 				return nil
 			}
 			return err
@@ -649,9 +652,15 @@ func (s *Server) serveSyncStream(w http.ResponseWriter, r *http.Request) {
 		if err != nil || owner == "" {
 			panic(http.ErrAbortHandler)
 		}
-		in.retirement = &retirementStreamWriter{owner: owner, resolve: func(user, id string) retirementDecision {
-			return s.retirementDecisionFor(r.Context(), r.Header, user, id)
-		}}
+		in.retirement = &retirementStreamWriter{
+			owner: owner,
+			resolve: func(user, id string) retirementDecision {
+				return s.retirementDecisionFor(r.Context(), r.Header, user, id)
+			},
+			terminal: func(user, id string) string {
+				return s.retirementTerminalSuccessor(r.Context(), r.Header, user, id)
+			},
+		}
 	}
 	if err := in.copyStream(w, resp.Body, flush); err != nil && r.Context().Err() == nil {
 		s.logger.Warnf("Sync stream ended early: %v", err)
