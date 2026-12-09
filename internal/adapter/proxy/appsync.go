@@ -12,6 +12,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"regexp"
 	"strconv"
 	"strings"
@@ -139,6 +140,7 @@ type syncLine struct {
 
 // syncInjector adds the hidden entries to one sync stream response.
 type syncInjector struct {
+	retirement *retirementStreamWriter
 	// assetType is the asset line type the client asked for ("AssetV1" or
 	// "AssetV2"), or "" when it asked for no assets.
 	assetType string
@@ -464,12 +466,18 @@ func (in *syncInjector) copyStream(w io.Writer, r io.Reader, flush func()) error
 			if line[len(line)-1] != '\n' {
 				line = append(line, '\n')
 			}
-			if _, werr := w.Write(line); werr != nil {
-				return werr
-			}
-			for _, extra := range in.extra(line) {
-				if _, werr := w.Write(extra); werr != nil {
+			if in.retirement != nil {
+				if werr := in.retirement.write(w, line, in.extra(line)); werr != nil {
 					return werr
+				}
+			} else {
+				if _, werr := w.Write(line); werr != nil {
+					return werr
+				}
+				for _, extra := range in.extra(line) {
+					if _, werr := w.Write(extra); werr != nil {
+						return werr
+					}
 				}
 			}
 			if br.Buffered() == 0 {
@@ -636,8 +644,20 @@ func (s *Server) serveSyncStream(w http.ResponseWriter, r *http.Request) {
 			return since, known
 		},
 	}
+	if os.Getenv("IO_EXPERIMENTAL_RETIREMENT_SYNC") == "true" && in.assetType != "" {
+		owner, err := in.owned()
+		if err != nil || owner == "" {
+			panic(http.ErrAbortHandler)
+		}
+		in.retirement = &retirementStreamWriter{owner: owner, resolve: func(user, id string) retirementDecision {
+			return s.retirementDecisionFor(r.Context(), r.Header, user, id)
+		}}
+	}
 	if err := in.copyStream(w, resp.Body, flush); err != nil && r.Context().Err() == nil {
 		s.logger.Warnf("Sync stream ended early: %v", err)
+		if in.retirement != nil {
+			panic(http.ErrAbortHandler)
+		}
 	}
 	if in.ownerErr != nil {
 		s.logger.Warnf("App sync: no hidden entries added to this sync: %v", in.ownerErr)
