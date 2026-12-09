@@ -57,10 +57,10 @@ func (s *Server) retirementSnapshot(ctx context.Context, h http.Header, id strin
 	// Immich v3.4.2 reports absent or inaccessible as 400/404.
 	// The independently verified owner of the successor and audit scope
 	// are still required; broader auth and missing-history cases are open.
-	if resp.StatusCode == 400 || resp.StatusCode == 404 {
+	if resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusNotFound {
 		return retirementAssetSnapshot{}, nil
 	}
-	if resp.StatusCode != 200 {
+	if resp.StatusCode != http.StatusOK {
 		return retirementAssetSnapshot{}, fmt.Errorf("asset status %d", resp.StatusCode)
 	}
 	var a struct {

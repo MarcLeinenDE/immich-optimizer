@@ -127,6 +127,7 @@ var errRetirementUnresolved = errors.New("optimizer retirement evidence unresolv
 // must also prevent native and rewritten partner batches sharing ack cursors.
 func rewriteRetirementLine(raw []byte, owner string, resolve func(string, string) retirementDecision) ([]byte, bool, error) {
 	var l syncLine
+	//nolint:nilerr // Preserve opaque sync lines that cannot be classified.
 	if json.Unmarshal(raw, &l) != nil || resolve == nil {
 		return raw, false, nil
 	}
@@ -136,6 +137,7 @@ func rewriteRetirementLine(raw []byte, owner string, resolve func(string, string
 		Owner     string  `json:"ownerId"`
 		DeletedAt *string `json:"deletedAt"`
 	}
+	//nolint:nilerr // Preserve payloads outside the experiment's recognized DTOs.
 	if json.Unmarshal(l.Data, &d) != nil {
 		return raw, false, nil
 	}
