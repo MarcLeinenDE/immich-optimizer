@@ -1,0 +1,472 @@
+//go:build e2e
+
+package e2e
+
+import (
+	"bytes"
+	"crypto/sha1"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	stdimage "image"
+	"image/color"
+	"image/png"
+	"io"
+	"maps"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+)
+
+const retirementSyncRequest = `{"types":["AuthUsersV2","AssetsV2","PartnerAssetsV2","AssetMetadataV1"]}`
+
+type retirementClient struct {
+	user       *user
+	rows       map[string]streamLine
+	markers    map[string]map[string]any
+	local      string
+	candidates []retirementEvent
+	rewrites   []retirementEvent
+	last       []streamLine
+}
+
+type retirementEvent struct{ kind, id string }
+
+func newRetirementClient(t *testing.T, u *user) *retirementClient {
+	t.Helper()
+	session := *u
+	session.session[1] = "Bearer " + login(t, u.email)
+	return &retirementClient{user: &session, rows: map[string]streamLine{}, markers: map[string]map[string]any{}}
+}
+
+// Model the mobile app's checksum join and ACK batching against actual server
+// events. Candidates record what would be selected, without deleting files.
+func (c *retirementClient) sync(t *testing.T, base string) error {
+	t.Helper()
+	for range 3 {
+		lines, err := readSyncStream(c.user.session, base, retirementSyncRequest)
+		c.last = lines
+		if err != nil {
+			return err
+		}
+		if len(lines) == 0 || lines[len(lines)-1].Type != "SyncCompleteV1" {
+			return io.ErrUnexpectedEOF
+		}
+		reset := false
+		for _, line := range lines {
+			id, _ := line.Data["id"].(string)
+			switch line.Type {
+			case "AssetV1", "AssetV2", "PartnerAssetV1", "PartnerAssetV2":
+				c.rows[id] = line
+				if line.Data["deletedAt"] != nil {
+					c.observeDelete("trash", id, strings.HasPrefix(line.Type, "Partner"))
+				}
+			case "AssetDeleteV1", "PartnerAssetDeleteV1":
+				id, _ = line.Data["assetId"].(string)
+				c.observeDelete("purge", id, line.Type == "PartnerAssetDeleteV1")
+				delete(c.rows, id)
+				delete(c.markers, id)
+			case "AssetMetadataV1", "AssetMetadataDeleteV1":
+				if line.Data["key"] != "immich-optimizer" {
+					continue
+				}
+				id, _ = line.Data["assetId"].(string)
+				if line.Type == "AssetMetadataDeleteV1" {
+					delete(c.markers, id)
+				} else {
+					c.markers[id], _ = line.Data["value"].(map[string]any)
+				}
+			case "SyncResetV1":
+				clear(c.rows)
+				clear(c.markers)
+				reset = true
+			}
+		}
+		ackAll(t, c.user, base, lines)
+		if !reset {
+			return nil
+		}
+	}
+	return fmt.Errorf("repeated sync reset")
+}
+
+func (c *retirementClient) observeDelete(kind, id string, partner bool) {
+	event := retirementEvent{kind, id}
+	if partner {
+		c.rewrites = append(c.rewrites, event)
+	} else if c.local != "" && c.rows[id].Data["checksum"] == c.local {
+		c.candidates = append(c.candidates, event)
+	}
+}
+
+func (c *retirementClient) matches(sum string, includeTrash bool) []string {
+	var ids []string
+	for id, row := range c.rows {
+		if row.Data["ownerId"] == c.user.id && row.Data["checksum"] == sum && (includeTrash || row.Data["deletedAt"] == nil) {
+			ids = append(ids, id)
+		}
+	}
+	return ids
+}
+
+func (c *retirementClient) trashed(id string) bool { return c.rows[id].Data["deletedAt"] != nil }
+func (c *retirementClient) has(id string) bool     { _, ok := c.rows[id]; return ok }
+
+func (c *retirementClient) syncNow(t *testing.T, base string) {
+	t.Helper()
+	if err := c.sync(t, base); err != nil {
+		t.Fatalf("sync failed: %v", err)
+	}
+}
+
+func (c *retirementClient) wait(t *testing.T, base string, ready func() bool) bool {
+	t.Helper()
+	for deadline := time.Now().Add(2 * time.Minute); time.Now().Before(deadline); time.Sleep(time.Second) {
+		c.syncNow(t, base)
+		if ready() {
+			return true
+		}
+	}
+	return false
+}
+
+func (c *retirementClient) savedACKs(t *testing.T) map[string]string {
+	t.Helper()
+	var saved []struct{ Type, Ack string }
+	must(t, c.user.session, http.MethodGet, "/sync/ack", nil, &saved)
+	acks := make(map[string]string, len(saved))
+	for _, row := range saved {
+		acks[row.Type] = row.Ack
+	}
+	return acks
+}
+
+func (c *retirementClient) checkpoint(t *testing.T, namespace string) bool {
+	t.Helper()
+	var last string
+	for _, line := range c.last {
+		if strings.HasPrefix(line.Ack, namespace+"|") {
+			last = line.Ack
+		}
+	}
+	saved := c.savedACKs(t)
+	for key := range saved {
+		if strings.HasPrefix(key, "io-hidden") {
+			return false
+		}
+	}
+	return last != "" && saved[namespace] == last
+}
+
+func (c *retirementClient) aliasBeforeCheckpoint(old string) bool {
+	var alias, fence bool
+	for _, event := range c.last {
+		namespace, _, _ := strings.Cut(event.Ack, "|")
+		switch {
+		case event.Type == "PartnerAssetDeleteV1" && event.Ack == "io-hidden|retirement-alias|"+old:
+			alias = event.Data["assetId"] != "" && event.Data["assetId"] != old
+			fence = false
+		case event.Type == "SyncAckV1" && alias:
+			fence = true
+		case event.Type == "PartnerAssetDeleteV1" && event.Data["assetId"] == old && namespace == "AssetDeleteV1":
+			return alias && fence
+		}
+	}
+	return false
+}
+
+func syntheticPNG(t *testing.T) (string, []byte, string, string) {
+	t.Helper()
+	im := stdimage.NewRGBA(stdimage.Rect(0, 0, 384, 384))
+	for y := range 384 {
+		for x := range 384 {
+			im.SetRGBA(x, y, color.RGBA{R: uint8(x), G: uint8(y), B: uint8(x + y), A: 255})
+		}
+	}
+	var b bytes.Buffer
+	if err := (&png.Encoder{CompressionLevel: png.NoCompression}).Encode(&b, im); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "synthetic.png")
+	if err := os.WriteFile(path, b.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sum := sha1.Sum(b.Bytes())
+	return path, b.Bytes(), base64.StdEncoding.EncodeToString(sum[:]), hex.EncodeToString(sum[:])
+}
+
+func retirementOriginal(t *testing.T, u *user, base, id string) []byte {
+	t.Helper()
+	req, err := http.NewRequest(http.MethodGet, base+"/api/assets/"+id+"/original", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set(u.session[0], u.session[1])
+	resp, err := httpc.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("read fixture original: HTTP %d", resp.StatusCode)
+	}
+	data, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
+}
+
+func retirementFixtureUpload(t *testing.T, u *user, base, path string) (int, string) {
+	t.Helper()
+	status, out := u.upload(t, base, path, "synthetic.png", nil)
+	if out["id"] == "" {
+		t.Fatalf("fixture upload: HTTP %d, no asset ID", status)
+	}
+	return status, out["id"]
+}
+
+func retirementFresh(t *testing.T, u *user, base string) *retirementClient {
+	t.Helper()
+	c := newRetirementClient(t, u)
+	c.syncNow(t, base)
+	return c
+}
+
+func retirementDelete(t *testing.T, u *user, id string, force bool) {
+	t.Helper()
+	must(t, u.key, http.MethodDelete, "/assets", map[string]any{"ids": []string{id}, "force": force}, nil)
+}
+
+func retirementRestore(t *testing.T, u *user, id string) {
+	t.Helper()
+	must(t, u.key, http.MethodPost, "/trash/restore/assets", map[string]any{"ids": []string{id}}, nil)
+}
+
+func retirementRestart(t *testing.T, name, proxy string) {
+	t.Helper()
+	if err := exec.Command("docker", "restart", name).Run(); err != nil {
+		t.Fatalf("restart fixture optimizer: %v", err)
+	}
+	eventually(t, time.Minute, "fixture proxy readiness", func() bool {
+		resp, err := httpc.Get(proxy + "/api/server/ping")
+		if err != nil {
+			return false
+		}
+		resp.Body.Close()
+		return resp.StatusCode == http.StatusOK
+	})
+}
+
+func retirementTag(t *testing.T, u *user, id string) bool {
+	t.Helper()
+	type result struct {
+		ID      string
+		Success bool
+	}
+	var tagged []result
+	must(t, u.key, http.MethodPut, "/tags/"+u.tagID(t, tagConvert)+"/assets", map[string]any{"ids": []string{id}}, &tagged)
+	return slices.ContainsFunc(tagged, func(r result) bool { return r.ID == id && r.Success })
+}
+
+func TestRetirementSyncBaseline(t *testing.T) {
+	checks := 0
+	check := func(label string, ok bool) {
+		t.Helper()
+		if !ok {
+			t.Fatalf("check %d: %s", checks+1, label)
+		}
+		checks++
+		t.Logf("check %02d passed: %s", checks, label)
+	}
+	u := newUser(t)
+	path, original, sum, sumHex := syntheticPNG(t)
+	_, proxy := startOptimizer(t, map[string]string{"IO_MODE": "proxy", "IO_PROXY_CONVERT_DOWNLOADS": "false"}, true, sharedDir(t)+":/undone")
+	direct := retirementFresh(t, u, immichURL)
+	check("baseline no matching asset", len(direct.matches(sum, false)) == 0)
+	status, id := retirementFixtureUpload(t, u, proxy, path)
+	if status != http.StatusCreated {
+		t.Fatalf("fixture upload: HTTP %d", status)
+	}
+	stored := retirementOriginal(t, u, immichURL, id)
+	convertedSum := sha1.Sum(stored)
+	converted := base64.StdEncoding.EncodeToString(convertedSum[:])
+	check("optimizer changed file and reduced size", converted != sum && len(stored) < len(original))
+	direct.syncNow(t, immichURL)
+	check("one real server asset from direct mobile sync", len(direct.rows) == 1 && direct.has(id))
+	check("exact checksum does not match the original", len(direct.matches(sum, false)) == 0)
+	check("stored byte checksum matches direct sync", slices.Equal(direct.matches(converted, false), []string{id}))
+	meta := direct.markers[id]
+	check("server delivered the optimizer marker", meta != nil)
+	versions, err := json.Marshal(meta["versions"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var chain []struct {
+		SHA1 string
+		Size int
+	}
+	if err := json.Unmarshal(versions, &chain); err != nil {
+		t.Fatal(err)
+	}
+	check("provenance records original and stored checksum", len(chain) > 1 && chain[0].SHA1 == sumHex && chain[len(chain)-1].SHA1 == hex.EncodeToString(convertedSum[:]))
+	check("provenance records original bytes", chain[0].Size == len(original))
+
+	client := retirementFresh(t, u, proxy)
+	check("proxy delivers real asset and one alias", len(client.rows) == 2 && client.has(id))
+	aliases := client.matches(sum, false)
+	check("hidden alias represents original checksum", len(aliases) == 1 && aliases[0] != id && client.rows[aliases[0]].Data["visibility"] == "hidden")
+	alias := aliases[0]
+	check("exact checksum comparison matches original", slices.Equal(client.matches(sum, false), []string{alias}))
+	check("stored checksum still matches real asset", slices.Equal(client.matches(converted, false), []string{id}))
+	timeline := 0
+	for _, row := range client.rows {
+		if row.Data["visibility"] == "timeline" && row.Data["deletedAt"] == nil {
+			timeline++
+		}
+	}
+	check("one active timeline-visible remote entry", timeline == 1)
+	changed := sha1.Sum(append([]byte("changed"), original...))
+	check("changed local file does not match", len(client.matches(base64.StdEncoding.EncodeToString(changed[:]), false)) == 0)
+	check("hidden ID original endpoint maps to real asset", bytes.Equal(retirementOriginal(t, client.user, proxy, alias), stored))
+	client.syncNow(t, proxy)
+	check("repeat sync retains exact-match alias", slices.Equal(client.matches(sum, false), []string{alias}))
+	check("fresh session reconstructs alias", slices.Equal(retirementFresh(t, u, proxy).matches(sum, false), []string{alias}))
+	direct = retirementFresh(t, u, immichURL)
+	check("no synthetic server asset persisted", len(direct.rows) == 1 && direct.has(id))
+	retirementDelete(t, u, id, false)
+	check("trash propagated to real asset and alias", client.wait(t, proxy, func() bool { return client.trashed(id) && client.trashed(alias) }))
+	check("trashed original remains matched for backup suppression", slices.Equal(client.matches(sum, true), []string{alias}))
+	check("trashed alias excluded from active matches", len(client.matches(sum, false)) == 0)
+	check("fresh session sees trashed alias", retirementFresh(t, u, proxy).trashed(alias))
+	retirementRestore(t, u, id)
+	check("restore propagates to real asset and alias", client.wait(t, proxy, func() bool {
+		return client.has(id) && client.has(alias) && !client.trashed(id) && !client.trashed(alias)
+	}))
+	check("restored original eligible for active matching", slices.Equal(client.matches(sum, false), []string{alias}))
+	_, duplicate := retirementFixtureUpload(t, u, proxy, path)
+	check("repeat original upload resolves same server asset", duplicate == id)
+	client.syncNow(t, proxy)
+	check("repeat upload does not multiply alias rows", len(client.rows) == 2)
+	retirementDelete(t, u, id, true)
+	check("permanent deletion removes real and alias rows", client.wait(t, proxy, func() bool { return !client.has(id) && !client.has(alias) }))
+	check("permanently deleted original no longer suppresses backup", len(client.matches(sum, true)) == 0)
+	check("permanently deleted original not eligible for removal", len(client.matches(sum, false)) == 0)
+	check("fresh session after delete contains neither asset nor alias", len(retirementFresh(t, u, proxy).rows) == 0)
+
+	_, old := retirementFixtureUpload(t, u, immichURL, path)
+	check("library fixture starts as byte-exact original", bytes.Equal(retirementOriginal(t, u, immichURL, old), original))
+	dir := sharedDir(t)
+	name, experiment := startOptimizer(t, map[string]string{
+		"IO_MODE": "proxy,library", "IO_IMMICH_API_KEY": u.keyS, "IO_EXPERIMENTAL_RETIREMENT_SYNC": "true",
+		"IO_PROXY_CONVERT_UPLOADS": "false", "IO_PROXY_CONVERT_DOWNLOADS": "false",
+	}, true, dir+":/undone")
+	existing := retirementFresh(t, u, experiment)
+	existing.local = sum
+	check("existing phone sees original before library conversion", slices.Equal(existing.matches(sum, false), []string{old}))
+	protected := retirementFresh(t, u, experiment)
+	offline := retirementFresh(t, u, experiment)
+	for _, stale := range []*retirementClient{protected, offline} {
+		stale.local = sum
+		if !slices.Equal(stale.matches(sum, false), []string{old}) {
+			t.Fatal("stale session did not sync the original")
+		}
+	}
+	check("library original preview available before tagging", u.waitReady(t, old).Thumbhash != nil)
+	check("library tag request accepted", retirementTag(t, u, old))
+	retirementRestart(t, name, experiment)
+
+	var next string
+	auditPath := filepath.Join(dir, "audit.log")
+	eventually(t, 3*time.Minute, "library retirement audit", func() bool {
+		next = replacedBy(readLog(t, auditPath), old)
+		return next != ""
+	})
+	check("library mode created replacement and trashed old asset", existing.wait(t, experiment, func() bool { return existing.has(next) && !existing.trashed(next) && existing.trashed(old) }))
+	replacement := retirementOriginal(t, u, immichURL, next)
+	check("replacement is smaller and different", len(replacement) < len(original) && !bytes.Equal(replacement, original))
+	active := existing.matches(sum, false)
+	check("replacement active alias matches original", len(active) == 1 && active[0] != old)
+	check("patched stream preserves original during live replacement", slices.Contains(existing.rewrites, retirementEvent{"trash", old}) && len(existing.candidates) == 0)
+	lineage, _ := existing.markers[next]["library"].(map[string]any)
+	check("finalized marker and audit confirm retirement", lineage["replaces"] == old && lineage["state"] == nil && replacedBy(readLog(t, auditPath), old) == next)
+
+	protected.syncNow(t, experiment)
+	check("retirement trash rewritten to partner DTO", slices.Contains(protected.rewrites, retirementEvent{"trash", old}))
+	check("retired original in remote trash without local delete candidate", protected.trashed(old) && len(protected.candidates) == 0)
+	check("replacement supplies active backup in protected session", slices.Equal(protected.matches(sum, false), active))
+	check("server stored genuine own asset checkpoint", protected.checkpoint(t, "AssetV2"))
+	retirementRestart(t, name, experiment)
+	retirementDelete(t, u, old, true)
+	check("old original purged while replacement stays active", existing.wait(t, experiment, func() bool { return !existing.has(old) && slices.Equal(existing.matches(sum, false), active) }))
+	check("replacement still suppresses original backup after purge", slices.Equal(existing.matches(sum, true), active))
+	check("patched stream preserves original during purge", slices.Contains(existing.rewrites, retirementEvent{"purge", old}) && len(existing.candidates) == 0)
+	check("fresh session reconstructs library alias after purge", slices.Equal(retirementFresh(t, u, experiment).matches(sum, false), active))
+	for _, stale := range []*retirementClient{protected, offline} {
+		check("stale session purges retired remote row", stale.wait(t, experiment, func() bool { return !stale.has(old) && slices.Equal(stale.matches(sum, false), active) }))
+		check("retirement purge rewritten without selecting local original", slices.Contains(stale.rewrites, retirementEvent{"purge", old}) && len(stale.candidates) == 0)
+		check("old alias precedes genuine checkpoint with fence", stale.aliasBeforeCheckpoint(old))
+		check("server stored genuine own delete checkpoint", stale.checkpoint(t, "AssetDeleteV1"))
+		stale.syncNow(t, experiment)
+		check("repeat sync retains protected backup and no delete candidate", slices.Equal(stale.matches(sum, false), active) && len(stale.candidates) == 0)
+	}
+	activeAlias := active[0]
+	retirementDelete(t, u, next, false)
+	check("intentional trash of replacement still propagates", protected.wait(t, experiment, func() bool { return protected.trashed(next) && protected.trashed(activeAlias) }))
+	check("intentional replacement trash selects local original", slices.Contains(protected.candidates, retirementEvent{"trash", activeAlias}))
+	retirementRestore(t, u, next)
+	check("intentional restore still yields active backup", protected.wait(t, experiment, func() bool { return slices.Equal(protected.matches(sum, false), active) }))
+	protected.candidates = nil
+	retirementDelete(t, u, next, true)
+	check("intentional purge removes replacement and alias", protected.wait(t, experiment, func() bool { return !protected.has(next) && !protected.has(activeAlias) }))
+	check("intentional replacement purge selects local original", slices.Contains(protected.candidates, retirementEvent{"purge", activeAlias}))
+	if checks != 62 {
+		t.Fatalf("ran %d baseline checks, want 62", checks)
+	}
+
+	t.Run("fresh session after both assets were purged", func(t *testing.T) {
+		_, second := retirementFixtureUpload(t, u, immichURL, path)
+		if second == old || second == next {
+			t.Fatal("second fixture did not get independent identity")
+		}
+		fresh := newRetirementClient(t, u)
+		before := fresh.savedACKs(t)
+		control, err := readSyncStream(fresh.user.session, immichURL, retirementSyncRequest)
+		if err != nil {
+			t.Fatalf("direct control: %v", err)
+		}
+		var order []string
+		for _, event := range control {
+			if event.Type == "AssetDeleteV1" {
+				switch event.Data["assetId"] {
+				case old:
+					namespace, _, _ := strings.Cut(event.Ack, "|")
+					t.Logf("direct historical delete: asset=retired-original type=%s ack_namespace=%s", event.Type, namespace)
+					order = append(order, "original")
+				case next:
+					order = append(order, "successor")
+				}
+			}
+		}
+		if len(control) == 0 || control[len(control)-1].Type != "SyncCompleteV1" || !slices.Equal(order, []string{"original", "successor"}) {
+			t.Fatalf("direct control did not complete with both historical deletes in order: %v", order)
+		}
+		oldStatus := call(t, u.key, http.MethodGet, "/assets/"+old, nil, nil)
+		nextStatus := call(t, u.key, http.MethodGet, "/assets/"+next, nil, nil)
+		t.Logf("fixture evidence: audit_replaced=%t original_lookup=%d successor_lookup=%d", replacedBy(readLog(t, auditPath), old) == next, oldStatus, nextStatus)
+		if err := fresh.sync(t, experiment); err == nil {
+			t.Fatal("known fresh-session abort did not reproduce")
+		} else {
+			t.Logf("known gap: fresh proxy sync aborted before completion: %v", err)
+		}
+		if !maps.Equal(before, fresh.savedACKs(t)) {
+			t.Fatal("aborted fresh sync advanced checkpoints")
+		}
+	})
+}

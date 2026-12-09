@@ -8,6 +8,7 @@ import (
 	"crypto/sha1"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -27,16 +28,28 @@ type streamLine struct {
 func syncThrough(t *testing.T, u *user, base string) []streamLine {
 	t.Helper()
 	body := `{"types":["AuthUsersV1","UsersV1","AssetsV2","AssetExifsV1","AssetMetadataV1"]}`
-	req, _ := http.NewRequest(http.MethodPost, base+"/api/sync/stream", strings.NewReader(body))
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set(u.session[0], u.session[1])
-	resp, err := httpc.Do(req)
+	lines, err := readSyncStream(u.session, base, body)
 	if err != nil {
 		t.Fatal(err)
 	}
+	return lines
+}
+
+func readSyncStream(session [2]string, base, body string) ([]streamLine, error) {
+	req, err := http.NewRequest(http.MethodPost, base+"/api/sync/stream", strings.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/jsonlines+json")
+	req.Header.Set(session[0], session[1])
+	resp, err := httpc.Do(req)
+	if err != nil {
+		return nil, err
+	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("sync through %s: status %d", base, resp.StatusCode)
+		return nil, fmt.Errorf("sync: HTTP %d", resp.StatusCode)
 	}
 	var lines []streamLine
 	sc := bufio.NewScanner(resp.Body)
@@ -47,11 +60,11 @@ func syncThrough(t *testing.T, u *user, base string) []streamLine {
 		}
 		var l streamLine
 		if err := json.Unmarshal(sc.Bytes(), &l); err != nil {
-			t.Fatalf("sync line is not JSON: %q", sc.Text())
+			return lines, fmt.Errorf("decode sync line: %w", err)
 		}
 		lines = append(lines, l)
 	}
-	return lines
+	return lines, sc.Err()
 }
 
 // ackAll acknowledges every line the way the app does: the last token of
@@ -65,6 +78,9 @@ func ackAll(t *testing.T, u *user, base string, lines []streamLine) {
 		}
 	}
 	for _, a := range acks {
+		if a == "" {
+			continue
+		}
 		b, _ := json.Marshal(map[string][]string{"acks": {a}})
 		req, _ := http.NewRequest(http.MethodPost, base+"/api/sync/ack", bytes.NewReader(b))
 		req.Header.Set("Content-Type", "application/json")
@@ -75,7 +91,8 @@ func ackAll(t *testing.T, u *user, base string, lines []streamLine) {
 		}
 		resp.Body.Close()
 		if resp.StatusCode >= 300 {
-			t.Fatalf("ack %q through %s: status %d", a, base, resp.StatusCode)
+			namespace, _, _ := strings.Cut(a, "|")
+			t.Fatalf("ack namespace %q: HTTP %d", namespace, resp.StatusCode)
 		}
 	}
 }
