@@ -255,19 +255,12 @@ func retirementRestore(t *testing.T, u *user, id string) {
 	must(t, u.key, http.MethodPost, "/trash/restore/assets", map[string]any{"ids": []string{id}}, nil)
 }
 
-func retirementRestart(t *testing.T, name, proxy string) {
+func retirementRestart(t *testing.T, name string) string {
 	t.Helper()
 	if err := exec.Command("docker", "restart", name).Run(); err != nil {
 		t.Fatalf("restart fixture optimizer: %v", err)
 	}
-	eventually(t, time.Minute, "fixture proxy readiness", func() bool {
-		resp, err := httpc.Get(proxy + "/api/server/ping")
-		if err != nil {
-			return false
-		}
-		resp.Body.Close()
-		return resp.StatusCode == http.StatusOK
-	})
+	return waitOptimizerProxy(t, name)
 }
 
 func retirementTag(t *testing.T, u *user, id string) bool {
@@ -386,7 +379,7 @@ func TestRetirementSyncBaseline(t *testing.T) {
 	}
 	check("library original preview available before tagging", u.waitReady(t, old).Thumbhash != nil)
 	check("library tag request accepted", retirementTag(t, u, old))
-	retirementRestart(t, name, experiment)
+	experiment = retirementRestart(t, name)
 
 	var next string
 	auditPath := filepath.Join(dir, "audit.log")
@@ -408,7 +401,7 @@ func TestRetirementSyncBaseline(t *testing.T) {
 	check("retired original in remote trash without local delete candidate", protected.trashed(old) && len(protected.candidates) == 0)
 	check("replacement supplies active backup in protected session", slices.Equal(protected.matches(sum, false), active))
 	check("server stored genuine own asset checkpoint", protected.checkpoint(t, "AssetV2"))
-	retirementRestart(t, name, experiment)
+	experiment = retirementRestart(t, name)
 	retirementDelete(t, u, old, true)
 	check("old original purged while replacement stays active", existing.wait(t, experiment, func() bool { return !existing.has(old) && slices.Equal(existing.matches(sum, false), active) }))
 	check("replacement still suppresses original backup after purge", slices.Equal(existing.matches(sum, true), active))

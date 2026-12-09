@@ -639,19 +639,25 @@ func startOptimizerOn(t *testing.T, env map[string]string, publish bool, port st
 	if !publish {
 		return name, ""
 	}
+	return name, waitOptimizerProxy(t, name)
+}
+
+// Docker can assign a different host port after a restart.
+func waitOptimizerProxy(t *testing.T, name string) string {
+	t.Helper()
 	out, err := exec.Command("docker", "port", name, "2283/tcp").Output()
 	if err != nil {
 		t.Fatalf("docker port: %v", err)
 	}
 	addr := strings.TrimSpace(strings.Split(string(out), "\n")[0])
-	url = "http://" + addr
+	url := "http://" + addr
 	deadline := time.Now().Add(time.Minute)
 	for {
 		resp, err := httpc.Get(url + "/api/server/ping")
 		if err == nil {
 			resp.Body.Close()
 			if resp.StatusCode == http.StatusOK {
-				return name, url
+				return url
 			}
 		}
 		if time.Now().After(deadline) {
