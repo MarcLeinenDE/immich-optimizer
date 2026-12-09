@@ -297,7 +297,15 @@ func TestRetirementSyncBaseline(t *testing.T) {
 	convertedSum := sha1.Sum(stored)
 	converted := base64.StdEncoding.EncodeToString(convertedSum[:])
 	check("optimizer changed file and reduced size", converted != sum && len(stored) < len(original))
-	direct.syncNow(t, immichURL)
+	// Upload completion does not guarantee that the server's sync stream
+	// already exposes the new asset. Poll complete, acknowledged streams
+	// just as for subsequent asynchronous asset transitions.
+	ready := direct.wait(t, immichURL, func() bool {
+		return direct.has(id)
+	})
+	if !ready {
+		t.Fatalf("direct sync never exposed uploaded asset: rows=%d, last events=%d", len(direct.rows), len(direct.last))
+	}
 	check("one real server asset from direct mobile sync", len(direct.rows) == 1 && direct.has(id))
 	check("exact checksum does not match the original", len(direct.matches(sum, false)) == 0)
 	check("stored byte checksum matches direct sync", slices.Equal(direct.matches(converted, false), []string{id}))
