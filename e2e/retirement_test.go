@@ -43,7 +43,32 @@ type retirementEvent struct{ kind, id string }
 func newRetirementClient(t *testing.T, u *user) *retirementClient {
 	t.Helper()
 	session := *u
-	session.session[1] = "Bearer " + login(t, u.email)
+	// Report the failing stage and status without logging credentials or
+	// response bodies. Additional independent sessions must not share ACKs.
+	var out struct {
+		AccessToken string `json:"accessToken"`
+	}
+	body, err := json.Marshal(map[string]string{"email": u.email, "password": password})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, err := http.NewRequest(http.MethodPost, immichURL+"/api/auth/login", bytes.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := httpc.Do(req)
+	if err != nil {
+		t.Fatalf("retirement session login transport: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 300 {
+		t.Fatalf("retirement session login HTTP %d", resp.StatusCode)
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil || out.AccessToken == "" {
+		t.Fatal("retirement session login did not return a valid token")
+	}
+	session.session[1] = "Bearer " + out.AccessToken
 	return &retirementClient{user: &session, rows: map[string]streamLine{}, markers: map[string]map[string]any{}}
 }
 
@@ -333,6 +358,20 @@ func retirementFixtureUpload(t *testing.T, u *user, base, path string) (int, str
 	return status, out["id"]
 }
 
+func retirementReadySession(t *testing.T, u *user, base, label, sum, expected string) *retirementClient {
+	t.Helper()
+	t.Logf("establish mobile session: %s", label)
+	device := newRetirementClient(t, u)
+	device.local = sum
+	if !device.wait(t, base, func() bool {
+		return slices.Equal(device.matches(sum, false), []string{expected})
+	}) {
+		t.Fatalf("mobile session %s did not establish exact expected active match; rows=%d matches=%d", label, len(device.rows), len(device.matches(sum, false)))
+	}
+	t.Logf("mobile session ready: %s", label)
+	return device
+}
+
 func retirementFresh(t *testing.T, u *user, base string) *retirementClient {
 	t.Helper()
 	c := newRetirementClient(t, u)
@@ -462,33 +501,18 @@ func TestRetirementSyncBaseline(t *testing.T) {
 		"IO_MODE": "proxy,library", "IO_IMMICH_API_KEY": u.keyS, "IO_EXPERIMENTAL_RETIREMENT_SYNC": "true",
 		"IO_PROXY_CONVERT_UPLOADS": "false", "IO_PROXY_CONVERT_DOWNLOADS": "false",
 	}, true, dir+":/undone")
-	existing := retirementFresh(t, u, experiment)
-	existing.local = sum
+	existing := retirementReadySession(t, u, experiment, "existing", sum, old)
 	check("existing phone sees original before library conversion", slices.Equal(existing.matches(sum, false), []string{old}))
-	protected := retirementFresh(t, u, experiment)
-	offline := retirementFresh(t, u, experiment)
-	for _, stale := range []*retirementClient{protected, offline} {
-		stale.local = sum
-		if !slices.Equal(stale.matches(sum, false), []string{old}) {
-			t.Fatal("stale session did not sync the original")
-		}
-	}
+	protected := retirementReadySession(t, u, experiment, "protected", sum, old)
+	offline := retirementReadySession(t, u, experiment, "offline", sum, old)
 	// This session stays offline until both physical server assets are gone.
 	// Unlike protected and offline above, it never receives the replacement alias.
-	preConversion := retirementFresh(t, u, experiment)
-	preConversion.local = sum
-	if !slices.Equal(preConversion.matches(sum, false), []string{old}) {
-		t.Fatal("pre-conversion session did not establish the old remote row")
-	}
+	preConversion := retirementReadySession(t, u, experiment, "pre-conversion", sum, old)
 	// Independent sessions for each mobile interruption. All start with
 	// the original in their local/remote association before conversion.
 	networkBefore := make([]*retirementClient, 4)
 	for i := range networkBefore {
-		networkBefore[i] = retirementFresh(t, u, experiment)
-		networkBefore[i].local = sum
-		if !slices.Equal(networkBefore[i].matches(sum, false), []string{old}) {
-			t.Fatal("pre-conversion network fixture did not establish original")
-		}
+		networkBefore[i] = retirementReadySession(t, u, experiment, fmt.Sprintf("network-before-%d", i+1), sum, old)
 	}
 	check("library original preview available before tagging", u.waitReady(t, old).Thumbhash != nil)
 	check("library tag request accepted", retirementTag(t, u, old))
@@ -537,8 +561,7 @@ func TestRetirementSyncBaseline(t *testing.T) {
 	}
 	networkAfter := make([]*retirementClient, 2)
 	for i := range networkAfter {
-		networkAfter[i] = retirementFresh(t, u, experiment)
-		networkAfter[i].local = sum
+		networkAfter[i] = retirementReadySession(t, u, experiment, fmt.Sprintf("network-after-%d", i+1), sum, activeAlias)
 		if !slices.Equal(networkAfter[i].matches(sum, false), active) || networkAfter[i].has(old) {
 			t.Fatal("post-conversion network fixture did not establish successor")
 		}
