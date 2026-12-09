@@ -737,5 +737,4 @@ func TestRetirementSyncBaseline(t *testing.T) {
 			}
 		})
 	}
-
 }
