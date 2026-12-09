@@ -98,7 +98,7 @@ func TestRetirementTerminalStream(t *testing.T) {
 			}
 			items = append(items, l)
 		}
-		if len(items) != 5 || items[0].Type != "PartnerAssetDeleteV1" || !bytes.Contains(items[0].Data, []byte(hiddenID(rpOld))) || items[1].Type != "SyncAckV1" || items[2].Type != "PartnerAssetDeleteV1" || items[2].Ack != "AssetDeleteV1|1" || items[3].Type != "AssetDeleteV1" || items[3].Ack != "AssetDeleteV1|2" || items[4].Type != "AssetDeleteV1" || !bytes.Contains(items[4].Data, []byte(hiddenID(rpNew))) {
+		if len(items) != 6 || items[0].Type != "PartnerAssetDeleteV1" || !bytes.Contains(items[0].Data, []byte(hiddenID(rpOld))) || items[1].Type != "SyncAckV1" || items[2].Type != "PartnerAssetDeleteV1" || items[2].Ack != "AssetDeleteV1|1" || items[3].Type != "AssetDeleteV1" || items[3].Ack != hiddenAckPrefix+"own-delete-alias|"+rpNew || !bytes.Contains(items[3].Data, []byte(hiddenID(rpNew))) || items[4].Type != "SyncAckV1" || items[5].Type != "AssetDeleteV1" || items[5].Ack != "AssetDeleteV1|2" {
 			t.Fatal("wrong retirement or successor events", b.String())
 		}
 	})
@@ -130,5 +130,44 @@ func TestRetirementTerminalStream(t *testing.T) {
 				t.Fatal("unproved pair released", err)
 			}
 		})
+	}
+}
+
+func TestRetirementOwnDeleteAliasCheckpointOrdering(t *testing.T) {
+	p := retirementStreamWriter{owner: rpOwner, resolve: func(string, string) retirementDecision {
+		return retirementUnrelated
+	}}
+	line := func(id, ack string) []byte {
+		return encodeLine(syncLine{Type: "AssetDeleteV1", Data: json.RawMessage(`{"assetId":"` + id + `"}`), Ack: ack})
+	}
+	var b bytes.Buffer
+	for i, id := range []string{rpNew, rpNext} {
+		ack := []string{"AssetDeleteV1|1", "AssetDeleteV1|2"}[i]
+		if err := p.write(&b, line(id, ack), [][]byte{line(hiddenID(id), ack)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var items []syncLine
+	for _, raw := range strings.Split(strings.TrimSpace(b.String()), "\n") {
+		var l syncLine
+		if err := json.Unmarshal([]byte(raw), &l); err != nil {
+			t.Fatal(err)
+		}
+		items = append(items, l)
+	}
+	wantTypes := []string{"AssetDeleteV1", "SyncAckV1", "AssetDeleteV1", "SyncAckV1", "AssetDeleteV1", "SyncAckV1", "AssetDeleteV1"}
+	wantACKs := []string{hiddenAckPrefix + "own-delete-alias|" + rpNew, hiddenAckPrefix + "retirement-fence", "AssetDeleteV1|1", hiddenAckPrefix + "retirement-fence", hiddenAckPrefix + "own-delete-alias|" + rpNext, hiddenAckPrefix + "retirement-fence", "AssetDeleteV1|2"}
+	if len(items) != len(wantTypes) {
+		t.Fatal("missing boundary fences", b.String())
+	}
+	for i, item := range items {
+		if item.Type != wantTypes[i] || item.Ack != wantACKs[i] {
+			t.Fatalf("unexpected type/ACK at %d: %s", i, b.String())
+		}
+	}
+	for i, id := range []string{hiddenID(rpNew), rpNew, hiddenID(rpNext), rpNext} {
+		if !bytes.Contains(items[2*i].Data, []byte(id)) {
+			t.Fatal("unexpected own delete order", b.String())
+		}
 	}
 }

@@ -559,7 +559,7 @@ func TestRetirementSyncBaseline(t *testing.T) {
 	if !slices.Equal(postConversion.matches(sum, false), active) || postConversion.has(old) {
 		t.Fatal("post-conversion session did not establish only the active alias")
 	}
-	networkAfter := make([]*retirementClient, 2)
+	networkAfter := make([]*retirementClient, 4)
 	for i := range networkAfter {
 		networkAfter[i] = retirementReadySession(t, u, experiment, fmt.Sprintf("network-after-%d", i+1), sum, activeAlias)
 		if !slices.Equal(networkAfter[i].matches(sum, false), active) || networkAfter[i].has(old) {
@@ -734,24 +734,43 @@ func TestRetirementSyncBaseline(t *testing.T) {
 			t.Log("mobile reconnect complete; independent backup retained; no local delete candidate")
 		})
 	}
-	for i, phase := range []retirementFaultPhase{retirementBeforeACK, retirementLostACK} {
-		t.Run("successor real-to-alias boundary "+string(phase), func(t *testing.T) {
+	// With the alias-first fix the previous negative case must now
+	// prove the alias has already been processed when the genuine ACK
+	// commits. Also exercise disconnects at the new alias-first boundary.
+	for i, tc := range []struct {
+		name, target string
+		phase        retirementFaultPhase
+	}{
+		{"successor alias applied before ACK", activeAlias, retirementBeforeACK},
+		{"successor synthetic alias ACK response lost", activeAlias, retirementLostACK},
+		{"successor real applied before ACK", next, retirementBeforeACK},
+		{"successor real ACK committed response lost", next, retirementLostACK},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			device := networkAfter[i]
 			before := device.savedACKs(t)["AssetDeleteV1"]
-			token := device.interrupt(t, experiment, "AssetDeleteV1", next, phase)
+			token := device.interrupt(t, experiment, "AssetDeleteV1", tc.target, tc.phase)
 			saved := device.savedACKs(t)["AssetDeleteV1"]
 			want := before
-			if phase == retirementLostACK {
+			if tc.target == next && tc.phase == retirementLostACK {
 				want = token
 			}
-			if saved != want || device.has(next) || !device.has(activeAlias) || len(device.candidates) != 0 {
-				t.Fatal("interruption did not establish real-to-alias boundary")
+			if saved != want || device.has(next) != (tc.target == activeAlias) || device.has(activeAlias) || !slices.Equal(device.candidates, []retirementEvent{{"purge", activeAlias}}) {
+				t.Fatal("interruption did not preserve alias-first deletion and genuine cursor")
 			}
-			t.Logf("mobile interruption: %s; alias still present=%t; own delete ACK advanced=%t", phase, device.has(activeAlias), saved != before)
+			t.Logf("mobile interruption: %s; alias present=%t; real row present=%t; own delete ACK advanced=%t; candidates=%d", tc.phase, device.has(activeAlias), device.has(next), saved != before, len(device.candidates))
 			device.syncNow(t, experiment)
-			t.Logf("mobile reconnect: alias still present=%t; deletion candidates=%d", device.has(activeAlias), len(device.candidates))
-			if device.has(activeAlias) || !slices.Equal(device.candidates, []retirementEvent{{"purge", activeAlias}}) || !slices.Equal(device.matches(sum, true), []string{second}) {
-				t.Fatal("reconnect skipped successor alias deletion or changed independent backup")
+			t.Logf("mobile reconnect: alias present=%t; real row present=%t; deletion candidates=%d", device.has(activeAlias), device.has(next), len(device.candidates))
+			if device.has(next) || device.has(activeAlias) || !slices.Equal(device.candidates, []retirementEvent{{"purge", activeAlias}}) || !slices.Equal(device.matches(sum, true), []string{second}) {
+				t.Fatal("reconnect skipped successor deletion, replayed it, or changed independent backup")
+			}
+			after := device.savedACKs(t)["AssetDeleteV1"]
+			if tc.target == next && tc.phase == retirementLostACK {
+				if after != token {
+					t.Fatal("committed genuine delete ACK changed unexpectedly")
+				}
+			} else if after == before || !device.checkpoint(t, "AssetDeleteV1") {
+				t.Fatal("reconnect did not commit genuine delete ACK")
 			}
 			device.candidates = nil
 			device.syncNow(t, experiment)

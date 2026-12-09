@@ -167,8 +167,10 @@ func (p *retirementStreamWriter) emit(w io.Writer, b []byte) error {
 	var l syncLine
 	if json.Unmarshal(b, &l) == nil {
 		ns := retirementNamespace(l.Ack)
-		partner := l.Type == "PartnerAssetV1" || l.Type == "PartnerAssetV2" || l.Type == "PartnerAssetDeleteV1"
-		if partner && l.Type == p.lastType && ns != p.lastNamespace {
+		// Native own deletes also need a fence when a synthetic alias
+		// and a genuine upstream event share the displayed type.
+		fenced := l.Type == "PartnerAssetV1" || l.Type == "PartnerAssetV2" || l.Type == "PartnerAssetDeleteV1" || l.Type == "AssetDeleteV1"
+		if fenced && l.Type == p.lastType && ns != p.lastNamespace {
 			fence := encodeLine(syncLine{Type: "SyncAckV1", Data: json.RawMessage(`{}`), Ack: hiddenAckPrefix + "retirement-fence"})
 			if _, err := w.Write(fence); err != nil {
 				return err
@@ -232,6 +234,31 @@ func (p *retirementStreamWriter) writeResolved(w io.Writer, raw []byte, extras [
 		return err
 	}
 	if !changed {
+		// The stock own-delete injection sends the real row first and
+		// shares its ACK with the alias. A mobile callback can ACK only
+		// the real row before losing connectivity. In that case the
+		// server will not replay the alias deletion on reconnect.
+		// Emit only the corresponding synthetic delete first, with a
+		// proxy-only ACK; keep intentional deletion semantics unchanged.
+		id := retirementOwnDeleteID(raw)
+		if id != "" {
+			var after [][]byte
+			for _, b := range extras {
+				var l syncLine
+				var d struct {
+					AssetID string `json:"assetId"`
+				}
+				if json.Unmarshal(b, &l) == nil && l.Type == "AssetDeleteV1" && json.Unmarshal(l.Data, &d) == nil && d.AssetID == hiddenID(id) {
+					l.Ack = hiddenAckPrefix + "own-delete-alias|" + id
+					if err := p.emit(w, encodeLine(l)); err != nil {
+						return err
+					}
+				} else {
+					after = append(after, b)
+				}
+			}
+			extras = after
+		}
 		if err := p.emit(w, raw); err != nil {
 			return err
 		}
