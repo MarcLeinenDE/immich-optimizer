@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	stdimage "image"
 	"image/color"
@@ -20,6 +21,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -55,10 +57,15 @@ func (c *retirementClient) sync(t *testing.T, base string) error {
 		if err != nil {
 			return err
 		}
+		if len(lines) == 1 && lines[0].Type == "SyncResetV1" {
+			clear(c.rows)
+			clear(c.markers)
+			ackAll(t, c.user, base, lines)
+			continue
+		}
 		if len(lines) == 0 || lines[len(lines)-1].Type != "SyncCompleteV1" {
 			return io.ErrUnexpectedEOF
 		}
-		reset := false
 		for _, line := range lines {
 			id, _ := line.Data["id"].(string)
 			switch line.Type {
@@ -82,16 +89,10 @@ func (c *retirementClient) sync(t *testing.T, base string) error {
 				} else {
 					c.markers[id], _ = line.Data["value"].(map[string]any)
 				}
-			case "SyncResetV1":
-				clear(c.rows)
-				clear(c.markers)
-				reset = true
 			}
 		}
 		ackAll(t, c.user, base, lines)
-		if !reset {
-			return nil
-		}
+		return nil
 	}
 	return fmt.Errorf("repeated sync reset")
 }
@@ -165,12 +166,17 @@ func (c *retirementClient) checkpoint(t *testing.T, namespace string) bool {
 }
 
 func (c *retirementClient) aliasBeforeCheckpoint(old string) bool {
+	variant := map[byte]byte{'8': 'c', '9': 'd', 'a': 'e', 'b': 'f'}
+	if len(old) != 36 || variant[old[19]] == 0 {
+		return false
+	}
+	oldAlias := old[:19] + string(variant[old[19]]) + old[20:]
 	var alias, fence bool
 	for _, event := range c.last {
 		namespace, _, _ := strings.Cut(event.Ack, "|")
 		switch {
 		case event.Type == "PartnerAssetDeleteV1" && event.Ack == "io-hidden|retirement-alias|"+old:
-			alias = event.Data["assetId"] != "" && event.Data["assetId"] != old
+			alias = event.Data["assetId"] == oldAlias
 			fence = false
 		case event.Type == "SyncAckV1" && alias:
 			fence = true
@@ -459,12 +465,17 @@ func TestRetirementSyncBaseline(t *testing.T) {
 		}
 		oldStatus := call(t, u.key, http.MethodGet, "/assets/"+old, nil, nil)
 		nextStatus := call(t, u.key, http.MethodGet, "/assets/"+next, nil, nil)
-		t.Logf("fixture evidence: audit_replaced=%t original_lookup=%d successor_lookup=%d", replacedBy(readLog(t, auditPath), old) == next, oldStatus, nextStatus)
-		if err := fresh.sync(t, experiment); err == nil {
-			t.Fatal("known fresh-session abort did not reproduce")
-		} else {
-			t.Logf("known gap: fresh proxy sync aborted before completion: %v", err)
+		auditReplaced := replacedBy(readLog(t, auditPath), old) == next
+		t.Logf("fixture evidence: audit_replaced=%t original_lookup=%d successor_lookup=%d", auditReplaced, oldStatus, nextStatus)
+		missing := func(status int) bool { return status == http.StatusBadRequest || status == http.StatusNotFound }
+		if !auditReplaced || !missing(oldStatus) || !missing(nextStatus) {
+			t.Fatal("control did not establish completed retirement followed by deletion of both assets")
 		}
+		err = fresh.sync(t, experiment)
+		if !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) && !errors.Is(err, syscall.ECONNRESET) {
+			t.Fatalf("expected a fresh-session transport abort, got %v", err)
+		}
+		t.Logf("known gap: fresh proxy sync aborted before completion: %v", err)
 		if !maps.Equal(before, fresh.savedACKs(t)) {
 			t.Fatal("aborted fresh sync advanced checkpoints")
 		}
