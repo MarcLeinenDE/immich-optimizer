@@ -377,6 +377,13 @@ func TestRetirementSyncBaseline(t *testing.T) {
 			t.Fatal("stale session did not sync the original")
 		}
 	}
+	// This session stays offline until both physical server assets are gone.
+	// Unlike protected and offline above, it never receives the replacement alias.
+	preConversion := retirementFresh(t, u, experiment)
+	preConversion.local = sum
+	if !slices.Equal(preConversion.matches(sum, false), []string{old}) {
+		t.Fatal("pre-conversion session did not establish the old remote row")
+	}
 	check("library original preview available before tagging", u.waitReady(t, old).Thumbhash != nil)
 	check("library tag request accepted", retirementTag(t, u, old))
 	experiment = retirementRestart(t, name)
@@ -416,6 +423,12 @@ func TestRetirementSyncBaseline(t *testing.T) {
 		check("repeat sync retains protected backup and no delete candidate", slices.Equal(stale.matches(sum, false), active) && len(stale.candidates) == 0)
 	}
 	activeAlias := active[0]
+	// This session has the successor alias but has not seen its terminal deletion.
+	postConversion := retirementFresh(t, u, experiment)
+	postConversion.local = sum
+	if !slices.Equal(postConversion.matches(sum, false), active) || postConversion.has(old) {
+		t.Fatal("post-conversion session did not establish only the active alias")
+	}
 	retirementDelete(t, u, next, false)
 	check("intentional trash of replacement still propagates", protected.wait(t, experiment, func() bool { return protected.trashed(next) && protected.trashed(activeAlias) }))
 	check("intentional replacement trash selects local original", slices.Contains(protected.candidates, retirementEvent{"trash", activeAlias}))
@@ -429,12 +442,16 @@ func TestRetirementSyncBaseline(t *testing.T) {
 		t.Fatalf("ran %d baseline checks, want 62", checks)
 	}
 
+	var second string
 	t.Run("fresh session after both assets were purged", func(t *testing.T) {
-		_, second := retirementFixtureUpload(t, u, immichURL, path)
+		_, second = retirementFixtureUpload(t, u, immichURL, path)
 		if second == old || second == next {
 			t.Fatal("second fixture did not get independent identity")
 		}
 		fresh := newRetirementClient(t, u)
+		// A local file with the same checksum is not enough to cause native
+		// remote deletion: its remote ID must already exist in the app database.
+		fresh.local = sum
 		before := fresh.savedACKs(t)
 		control, err := readSyncStream(fresh.user.session, immichURL, retirementSyncRequest)
 		if err != nil {
@@ -471,6 +488,70 @@ func TestRetirementSyncBaseline(t *testing.T) {
 		t.Logf("known gap: fresh proxy sync aborted before completion: %v", err)
 		if !maps.Equal(before, fresh.savedACKs(t)) {
 			t.Fatal("aborted fresh sync advanced checkpoints")
+		}
+		if len(fresh.rows) != 0 || len(fresh.candidates) != 0 {
+			t.Fatal("fresh headless client applied an incomplete stream")
+		}
+	})
+
+	t.Run("offline since before conversion and both assets purged", func(t *testing.T) {
+		before := preConversion.savedACKs(t)
+		control, err := readSyncStream(preConversion.user.session, immichURL, retirementSyncRequest)
+		if err != nil {
+			t.Fatalf("direct stale control: %v", err)
+		}
+		var deletes []string
+		for _, event := range control {
+			if event.Type == "AssetDeleteV1" {
+				switch event.Data["assetId"] {
+				case old:
+					deletes = append(deletes, old)
+				case next:
+					deletes = append(deletes, next)
+				}
+			}
+		}
+		if len(control) == 0 || control[len(control)-1].Type != "SyncCompleteV1" || !slices.Equal(deletes, []string{old, next}) {
+			t.Fatal("stale control did not contain both own delete events in order")
+		}
+		if !preConversion.has(old) || preConversion.has(activeAlias) || len(preConversion.candidates) != 0 {
+			t.Fatal("stale client no longer represents pre-conversion state")
+		}
+		for range 2 {
+			err = preConversion.sync(t, experiment)
+			if !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) && !errors.Is(err, syscall.ECONNRESET) {
+				t.Fatalf("expected known stale-session transport abort, got %v", err)
+			}
+			if !maps.Equal(before, preConversion.savedACKs(t)) || !preConversion.has(old) || len(preConversion.candidates) != 0 {
+				t.Fatal("aborted stale sync changed headless state or checkpoint")
+			}
+		}
+		t.Log("known gap: stale pre-conversion session repeatedly aborts before terminal deletion")
+	})
+
+	t.Run("offline after conversion and both assets purged", func(t *testing.T) {
+		// This session was created after the old row was purged, so it
+		// already acknowledged the historical retirement. Its local photo
+		// is mapped to the active successor's hidden alias, not the old ID.
+		postConversion.syncNow(t, experiment)
+		if postConversion.has(next) || postConversion.has(activeAlias) || postConversion.has(old) {
+			t.Fatal("post-conversion client retained a purged asset")
+		}
+		if !slices.Contains(postConversion.candidates, retirementEvent{"purge", activeAlias}) {
+			t.Fatal("intentional terminal deletion did not select the known alias")
+		}
+		if second == "" || !slices.Equal(postConversion.matches(sum, true), []string{second}) {
+			// The second fixture in the fresh-session subtest is an independent
+			// upload of the same original. It is not the deleted successor.
+			t.Fatal("expected independent newly uploaded original, not stale alias")
+		}
+		if !postConversion.checkpoint(t, "AssetDeleteV1") {
+			t.Fatal("terminal deletion checkpoint missing")
+		}
+		postConversion.candidates = nil
+		postConversion.syncNow(t, experiment)
+		if len(postConversion.candidates) != 0 {
+			t.Fatal("acknowledged terminal deletion repeated")
 		}
 	})
 }
