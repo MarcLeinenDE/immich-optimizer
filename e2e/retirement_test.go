@@ -297,8 +297,9 @@ func TestRetirementSyncBaseline(t *testing.T) {
 	convertedSum := sha1.Sum(stored)
 	converted := base64.StdEncoding.EncodeToString(convertedSum[:])
 	check("optimizer changed file and reduced size", converted != sum && len(stored) < len(original))
-	direct.syncNow(t, immichURL)
-	check("one real server asset from direct mobile sync", len(direct.rows) == 1 && direct.has(id))
+	check("one real server asset from direct mobile sync", direct.wait(t, immichURL, func() bool {
+		return len(direct.rows) == 1 && direct.has(id) && direct.markers[id] != nil
+	}))
 	check("exact checksum does not match the original", len(direct.matches(sum, false)) == 0)
 	check("stored byte checksum matches direct sync", slices.Equal(direct.matches(converted, false), []string{id}))
 	meta := direct.markers[id]
@@ -442,12 +443,13 @@ func TestRetirementSyncBaseline(t *testing.T) {
 		t.Fatalf("ran %d baseline checks, want 62", checks)
 	}
 
-	var second string
+	// Establish shared fixture independently of any diagnostic subtest.
+	_, second := retirementFixtureUpload(t, u, immichURL, path)
+	if second == old || second == next {
+		t.Fatal("second fixture did not get independent identity")
+	}
+	u.waitReady(t, second)
 	t.Run("fresh session after both assets were purged", func(t *testing.T) {
-		_, second = retirementFixtureUpload(t, u, immichURL, path)
-		if second == old || second == next {
-			t.Fatal("second fixture did not get independent identity")
-		}
 		fresh := newRetirementClient(t, u)
 		// A local file with the same checksum is not enough to cause native
 		// remote deletion: its remote ID must already exist in the app database.
@@ -486,6 +488,7 @@ func TestRetirementSyncBaseline(t *testing.T) {
 			t.Fatalf("expected a fresh-session transport abort, got %v", err)
 		}
 		t.Logf("known gap: fresh proxy sync aborted before completion: %v", err)
+		t.Logf("fresh proxy partial events=%d; local rows=%d; deletion candidates=%d", len(fresh.last), len(fresh.rows), len(fresh.candidates))
 		if !maps.Equal(before, fresh.savedACKs(t)) {
 			t.Fatal("aborted fresh sync advanced checkpoints")
 		}
@@ -517,11 +520,12 @@ func TestRetirementSyncBaseline(t *testing.T) {
 		if !preConversion.has(old) || preConversion.has(activeAlias) || len(preConversion.candidates) != 0 {
 			t.Fatal("stale client no longer represents pre-conversion state")
 		}
-		for range 2 {
+		for attempt := range 2 {
 			err = preConversion.sync(t, experiment)
 			if !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) && !errors.Is(err, syscall.ECONNRESET) {
 				t.Fatalf("expected known stale-session transport abort, got %v", err)
 			}
+			t.Logf("stale attempt=%d partial events=%d; local rows=%d; deletion candidates=%d", attempt+1, len(preConversion.last), len(preConversion.rows), len(preConversion.candidates))
 			if !maps.Equal(before, preConversion.savedACKs(t)) || !preConversion.has(old) || len(preConversion.candidates) != 0 {
 				t.Fatal("aborted stale sync changed headless state or checkpoint")
 			}
@@ -534,6 +538,7 @@ func TestRetirementSyncBaseline(t *testing.T) {
 		// already acknowledged the historical retirement. Its local photo
 		// is mapped to the active successor's hidden alias, not the old ID.
 		postConversion.syncNow(t, experiment)
+		t.Logf("post-conversion sync completed: events=%d; deletion candidates=%d", len(postConversion.last), len(postConversion.candidates))
 		if postConversion.has(next) || postConversion.has(activeAlias) || postConversion.has(old) {
 			t.Fatal("post-conversion client retained a purged asset")
 		}
