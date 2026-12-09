@@ -2,6 +2,28 @@
 
 What changes for someone who runs the optimizer: behaviour, settings, files. The release notes on GitHub list every commit as well.
 
+## 0.4.3 (2026-12-04)
+
+Safety fixes for library mode. **Library mode now needs Immich 3.2 or later**; nothing else to change when upgrading from 0.4.2.
+
+- **Library mode needs Immich 3.2 or later, and refuses an older one at startup.** Immich 3.0 and 3.1 ignore the tag and the paging in the asset search library mode uses, without an error: the search for tagged photos answered with the first 250 photos of the library, tagged or not, and the one-time read of the whole library stopped after those 250. Library mode now reads Immich's version before its first search and stops with an error naming both versions. An answer from the search that does not page the way Immich 3.2 does is also refused, rather than taken as the whole answer.
+- **A photo is converted only if it has a convert tag when its turn comes, and still has it when the conversion is done.** Library mode reads it from Immich just before converting it, and again before it writes anything to Immich (the converted copy, or the record that the photo is kept as it is): a tag removed while the photo was being converted stops it. A photo the search for the tag returned without it being tagged is skipped with a warning. With Immich 3.0 or 3.1, untagged photos could be replaced this way. Each such replacement is in the [audit log](docs/audit-log.md), and the original is in Immich's trash until the trash is emptied.
+- **The checks on a photo are made again on the photo as Immich has it right before it is replaced:** that it is the user's own, not in an external library, and in the timeline or the archive. They were made only on the listing from the start of the pass.
+- Audit log entries written by a dry run (library mode had one before 0.4.0) are ignored when library mode reads the log: nothing they record happened.
+
+## 0.4.2 (2026-11-25)
+
+A bug fix for watch folders. Nothing to change when upgrading from 0.4.1.
+
+- **Watch folders take files again from SFTP clients that keep the capture time.** Since 0.4.0, a file uploaded under a temporary name whose modification time was set back before it was published with a hard link (an Android sync app's `.tacitpart` files, for example) was never taken: it was only picked up by the folder scan when the optimizer restarted. It is now taken once it has not been written to for ten seconds.
+
+## 0.4.1 (2026-11-22)
+
+A bug fix for uploads from the web app, and new documentation on video tasks. Nothing to change when upgrading from 0.4.0.
+
+- **A long upload from the web app no longer times out behind a reverse proxy.** The keep-alive that sends a browser from one short wait to the next never applied to the Immich web app: it was given only to requests asking for a web page. Browsers are now recognised by a header every browser adds and scripts cannot set (`Sec-Fetch-Dest`), and the redirect is a `303`, so the browser no longer sends the whole file again at each step. Browsers send that header over HTTPS only, which is how a web app behind such a reverse proxy is opened. A new end-to-end test uploads from a real Chrome.
+- **Docs:** [HandBrake or ffmpeg](docs/tasks.md#video-handbrake-or-ffmpeg) for video tasks, and how to keep a video's date and location with either: neither tool keeps them by itself.
+
 ## 0.4.0 (2026-11-22)
 
 The first stable release of the 0.4 series, and the first one that moves `:latest` to it. The program is the same as 0.4.0-beta.1. The documentation was reorganised: library mode now has a second page, [How library mode works](docs/library-details.md).

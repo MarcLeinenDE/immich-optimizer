@@ -53,7 +53,8 @@ To convert every new upload anyway, but in the background instead of during the 
 
 ### Uploads
 
-- **A long conversion does not time out in the browser.** The proxy keeps the upload alive until the file is stored, however long the conversion takes.
+- **A long conversion does not time out in the web app**, also behind a reverse proxy that cuts long requests, such as a Cloudflare tunnel (after 100 seconds) or nginx (after 60 by default). The browser is sent from one short wait to the next until the file is stored. A browser follows at most 20 of them, which covers conversions of up to about 18 minutes. A longer one shows as failed in the web app, but the file is still converted and stored. This needs the web app to be opened over HTTPS, as it is behind such a reverse proxy: over plain `http://` (other than `localhost`) browsers do not send the headers the proxy recognises them by, and the web app waits on the upload like the other clients.
+- **Other clients wait on the upload itself.** The mobile app, the Immich CLI and immich-go are not redirected, since not all of them follow a redirect of an upload: the proxy answers them when the file is stored. A reverse proxy in front may cut that wait short; the upload is not lost by it (below).
 - **A dropped connection does not lose the upload.** Once the proxy has received a file, it finishes converting it and stores it in Immich, even if the phone goes offline or gives up waiting in the meantime.
 - **A repeated upload is not stored twice.** If the same person sends the identical file again while it is being converted, or within 30 minutes afterwards, they get the answer to the first upload instead of a second conversion. The file is handled afresh in two cases: the first upload failed for a temporary reason (`5xx`, `408`, `413`, `425`, `429`), or the photo it created has since been deleted from Immich.
 - **The file's name** is taken from the upload's `filename` field when it has one, as Immich does. The mobile app's background upload sends the real name there.
@@ -92,7 +93,7 @@ The proxy takes care of this: it tells the app the checksums of the originals. T
 - **"Free up space" trusts it.** The app considers those photos safely backed up and offers to delete them from the phone, although the server holds the converted file, not the original. It does not offer photos whose converted copy is in Immich's trash.
 - **It follows what you do in Immich.** Trash a converted photo, restore it or delete it for good, and the app treats the photo on the phone as it would with any other photo.
 - **It covers [library mode](library.md#phones) too**: photos converted there are not uploaded again either.
-- **Lossy and video tasks** should give the same result for the same file every time. The app uploads a photo once, but if it ever does so again (after a reinstall, say) and the conversion comes out different, Immich stores a second copy.
+- **At worst a photo is stored twice, never lost.** The app uploads a photo once. If it ever does so again (after a reinstall, say), the proxy converts it again, and Immich only recognises the result as already stored when it is identical. A task that comes out slightly different each time, as video tasks can, leaves two versions in Immich. The new one carries the same marker, so the app counts the photo as backed up from then on and does not upload it again. You can delete either version.
 
 **What it is tested with.** The real Immich apps (v3.4.2), in the project's own tests: Android in an emulator, iOS in Xcode's simulator. [Details.](app-sync.md#what-it-is-tested-with)
 

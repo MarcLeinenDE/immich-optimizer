@@ -346,8 +346,7 @@ func (s *Service) pass(ctx context.Context, me string, rt *runTags, assets []ent
 		it := &t.item
 		it.fill(a)
 		defer func() {
-			// An unfinished copy that was only looked at in a dry run, or
-			// an interrupted asset, still gets a row.
+			// An interrupted asset still gets a row.
 			if it.Status == "" {
 				it.Status = statusSkipped
 			}
@@ -537,6 +536,29 @@ func (s *Service) pass(ctx context.Context, me string, rt *runTags, assets []ent
 	return sum, ctx.Err()
 }
 
+// asked checks, on the asset as Immich has it now, that it carries a convert
+// tag. It is asked before converting and again before anything is written
+// to Immich, since a conversion can take long and the tag can be removed in
+// the meantime. Which assets to convert comes from Immich's search for the
+// tags, and that alone is never trusted with changing a photo.
+func (s *Service) asked(ctx context.Context, id string) error {
+	a, err := s.base.GetAsset(ctx, id)
+	if err != nil {
+		return fmt.Errorf("reading asset: %w", err)
+	}
+	for _, t := range a.TagIDs {
+		for v, tid := range s.tagValues {
+			if tid == t && (v == TagConvert || strings.HasPrefix(v, TagConvert+"/")) {
+				return nil
+			}
+		}
+	}
+	if s.log != nil {
+		s.log.Warnf("Library: %s (%s) is not tagged %s (any more); leaving it as it is", a.OriginalFileName, id, TagConvert)
+	}
+	return skip("it is not tagged %s", TagConvert)
+}
+
 // forEach runs fn(i) for i in [0,n) with the configured concurrency. stop is
 // asked before each item is started; once it says yes, no more are started.
 func (s *Service) forEach(n int, stop func() bool, fn func(i int)) {
@@ -708,18 +730,22 @@ func (s *Service) secondCopy(ctx context.Context, listed entity.LibraryAsset, co
 	return s.record(Entry{Event: "second_copy_trashed", Asset: old.ID, File: old.OriginalFileName, NewAsset: convertedID, OriginalBytes: old.Size, OriginalSHA1: old.Checksum})
 }
 
-// work reads a candidate in full and replaces it (or, in a dry run, reports
-// that it would).
+// work reads a candidate in full and replaces it.
 func (s *Service) work(ctx context.Context, listed entity.LibraryAsset, items []entity.MetadataItem, t *tally) error {
+	if err := s.asked(ctx, listed.ID); err != nil {
+		return err
+	}
 	old, err := s.api.GetAsset(ctx, listed.ID)
 	if err != nil {
 		return fmt.Errorf("reading asset: %w", err)
 	}
+	// Checked again on the asset as Immich has it now, not only on the
+	// listing: what is replaced must be the user's own, in their library.
+	if err := basicChecks(s.me, *old); err != nil {
+		return err
+	}
 	if !old.Ready {
 		return later("Immich has not finished reading it yet")
-	}
-	if old.IsTrashed {
-		return later("it is in the trash")
 	}
 	albums, err := s.api.Albums(ctx, old.ID)
 	if err != nil {
@@ -828,6 +854,11 @@ func (s *Service) replace(ctx context.Context, old *entity.LibraryAsset, oldItem
 		// The original is the first version, not the file converted now.
 		entry.OriginalSHA1 = prior.SHA1
 		entry.Detail = "converted again, from " + old.OriginalFileName
+	}
+	// The last moment to stop: from the upload on, the replacement is
+	// finished or undone, never left half done.
+	if err := s.asked(ctx, old.ID); err != nil {
+		return err
 	}
 	e := entry
 	e.Event = "converted"
@@ -965,6 +996,9 @@ func (s *Service) replace(ctx context.Context, old *entity.LibraryAsset, oldItem
 // keep records on the original that it was looked at and left as it is, so
 // later runs do not download it again.
 func (s *Service) keep(ctx context.Context, old *entity.LibraryAsset, oldItems []entity.MetadataItem, t *tally, note string) error {
+	if err := s.asked(ctx, old.ID); err != nil {
+		return err
+	}
 	if err := s.writeKept(ctx, old, note); err != nil {
 		return err
 	}
