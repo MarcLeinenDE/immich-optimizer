@@ -52,3 +52,83 @@ func TestRetirementStreamUnresolvedWritesNothing(t *testing.T) {
 		t.Fatal("unresolved event leaked")
 	}
 }
+
+func TestRetirementTerminalStream(t *testing.T) {
+	makeWriter := func() retirementStreamWriter {
+		return retirementStreamWriter{
+			owner: rpOwner,
+			resolve: func(_, id string) retirementDecision {
+				if id == rpOld {
+					return retirementUnresolved
+				}
+				return retirementUnrelated
+			},
+			terminal: func(_, id string) string {
+				if id == rpOld {
+					return rpNew
+				}
+				return ""
+			},
+		}
+	}
+	line := func(typ, id, ack string) []byte {
+		return encodeLine(syncLine{Type: typ, Data: json.RawMessage(`{"assetId":"` + id + `"}`), Ack: ack})
+	}
+	old := line("AssetDeleteV1", rpOld, "AssetDeleteV1|1")
+	oldAlias := line("AssetDeleteV1", hiddenID(rpOld), "AssetDeleteV1|1")
+	next := line("AssetDeleteV1", rpNew, "AssetDeleteV1|2")
+	nextAlias := line("AssetDeleteV1", hiddenID(rpNew), "AssetDeleteV1|2")
+	t.Run("pair releases only retired copy non-destructively", func(t *testing.T) {
+		p := makeWriter()
+		var b bytes.Buffer
+		if err := p.write(&b, old, [][]byte{oldAlias}); err != nil || b.Len() != 0 {
+			t.Fatal("old released before successor", err)
+		}
+		if err := p.write(&b, next, [][]byte{nextAlias}); err != nil {
+			t.Fatal(err)
+		}
+		if err := p.finish(); err != nil {
+			t.Fatal(err)
+		}
+		var items []syncLine
+		for _, raw := range strings.Split(strings.TrimSpace(b.String()), "\n") {
+			var l syncLine
+			if err := json.Unmarshal([]byte(raw), &l); err != nil {
+				t.Fatal(err)
+			}
+			items = append(items, l)
+		}
+		if len(items) != 5 || items[0].Type != "PartnerAssetDeleteV1" || !bytes.Contains(items[0].Data, []byte(hiddenID(rpOld))) || items[1].Type != "SyncAckV1" || items[2].Type != "PartnerAssetDeleteV1" || items[2].Ack != "AssetDeleteV1|1" || items[3].Type != "AssetDeleteV1" || items[3].Ack != "AssetDeleteV1|2" || items[4].Type != "AssetDeleteV1" || !bytes.Contains(items[4].Data, []byte(hiddenID(rpNew))) {
+			t.Fatal("wrong retirement or successor events", b.String())
+		}
+	})
+	for _, tc := range []struct {
+		name string
+		raw  []byte
+	}{
+		{"end of stream", nil},
+		{"partner successor", line("PartnerAssetDeleteV1", rpNew, "PartnerAssetDeleteV1|2")},
+		{"synthetic successor", line("AssetDeleteV1", hiddenID(rpNew), "io-hidden|2")},
+		{"wrong ACK namespace", line("AssetDeleteV1", rpNew, "PartnerAssetDeleteV1|2")},
+		{"unrelated own delete", line("AssetDeleteV1", rpNext, "AssetDeleteV1|3")},
+		{"stream complete", line("SyncCompleteV1", "", "SyncCompleteV1|3")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := makeWriter()
+			var b bytes.Buffer
+			if err := p.write(&b, old, [][]byte{oldAlias}); err != nil {
+				t.Fatal(err)
+			}
+			var err error
+			if tc.raw != nil {
+				err = p.write(&b, tc.raw, nil)
+			}
+			if err == nil {
+				err = p.finish()
+			}
+			if !errors.Is(err, errRetirementUnresolved) || b.Len() != 0 {
+				t.Fatal("unproved pair released", err)
+			}
+		})
+	}
+}

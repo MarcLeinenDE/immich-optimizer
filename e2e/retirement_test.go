@@ -8,7 +8,6 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	stdimage "image"
 	"image/color"
@@ -21,7 +20,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 )
@@ -483,17 +481,17 @@ func TestRetirementSyncBaseline(t *testing.T) {
 		if !auditReplaced || !missing(oldStatus) || !missing(nextStatus) {
 			t.Fatal("control did not establish completed retirement followed by deletion of both assets")
 		}
-		err = fresh.sync(t, experiment)
-		if !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) && !errors.Is(err, syscall.ECONNRESET) {
-			t.Fatalf("expected a fresh-session transport abort, got %v", err)
+		fresh.syncNow(t, experiment)
+		t.Logf("fresh proxy completed: events=%d; local rows=%d; deletion candidates=%d", len(fresh.last), len(fresh.rows), len(fresh.candidates))
+		if maps.Equal(before, fresh.savedACKs(t)) || !fresh.checkpoint(t, "AssetDeleteV1") {
+			t.Fatal("fresh delete checkpoint did not advance")
 		}
-		t.Logf("known gap: fresh proxy sync aborted before completion: %v", err)
-		t.Logf("fresh proxy partial events=%d; local rows=%d; deletion candidates=%d", len(fresh.last), len(fresh.rows), len(fresh.candidates))
-		if !maps.Equal(before, fresh.savedACKs(t)) {
-			t.Fatal("aborted fresh sync advanced checkpoints")
+		if fresh.has(old) || fresh.has(next) || fresh.has(activeAlias) || len(fresh.candidates) != 0 || !slices.Equal(fresh.matches(sum, true), []string{second}) || !slices.Contains(fresh.rewrites, retirementEvent{"purge", old}) {
+			t.Fatal("fresh client did not retain only independent upload without local deletion")
 		}
-		if len(fresh.rows) != 0 || len(fresh.candidates) != 0 {
-			t.Fatal("fresh headless client applied an incomplete stream")
+		fresh.syncNow(t, experiment)
+		if len(fresh.candidates) != 0 {
+			t.Fatal("fresh acknowledged deletion repeated")
 		}
 	})
 
@@ -520,17 +518,18 @@ func TestRetirementSyncBaseline(t *testing.T) {
 		if !preConversion.has(old) || preConversion.has(activeAlias) || len(preConversion.candidates) != 0 {
 			t.Fatal("stale client no longer represents pre-conversion state")
 		}
-		for attempt := range 2 {
-			err = preConversion.sync(t, experiment)
-			if !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) && !errors.Is(err, syscall.ECONNRESET) {
-				t.Fatalf("expected known stale-session transport abort, got %v", err)
-			}
-			t.Logf("stale attempt=%d partial events=%d; local rows=%d; deletion candidates=%d", attempt+1, len(preConversion.last), len(preConversion.rows), len(preConversion.candidates))
-			if !maps.Equal(before, preConversion.savedACKs(t)) || !preConversion.has(old) || len(preConversion.candidates) != 0 {
-				t.Fatal("aborted stale sync changed headless state or checkpoint")
-			}
+		preConversion.syncNow(t, experiment)
+		t.Logf("stale pre-conversion sync completed: events=%d; deletion candidates=%d", len(preConversion.last), len(preConversion.candidates))
+		if preConversion.has(old) || preConversion.has(next) || preConversion.has(activeAlias) || len(preConversion.candidates) != 0 || !slices.Equal(preConversion.matches(sum, true), []string{second}) || !slices.Contains(preConversion.rewrites, retirementEvent{"purge", old}) {
+			t.Fatal("stale original was not safely retired")
 		}
-		t.Log("known gap: stale pre-conversion session repeatedly aborts before terminal deletion")
+		if maps.Equal(before, preConversion.savedACKs(t)) || !preConversion.checkpoint(t, "AssetDeleteV1") || !preConversion.aliasBeforeCheckpoint(old) {
+			t.Fatal("stale terminal delete checkpoint or alias fence missing")
+		}
+		preConversion.syncNow(t, experiment)
+		if len(preConversion.candidates) != 0 {
+			t.Fatal("stale acknowledged deletion repeated")
+		}
 	})
 
 	t.Run("offline after conversion and both assets purged", func(t *testing.T) {

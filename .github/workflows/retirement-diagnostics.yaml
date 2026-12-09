@@ -29,10 +29,13 @@ jobs:
           cache: false
 
       - name: Check diagnostic formatting
-        run: test -z "$(gofmt -l e2e/retirement_test.go)"
+        run: test -z "$(gofmt -l e2e/retirement_test.go internal/adapter/proxy)"
 
       - name: Vet end-to-end tests
         run: go vet -tags e2e ./e2e/
+
+      - name: Unit regression
+        run: go test -race ./internal/adapter/proxy
 
       - name: Build image
         run: scripts/build-image.sh immich-optimizer:ci

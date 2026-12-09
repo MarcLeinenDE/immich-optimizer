@@ -176,3 +176,39 @@ func TestRetirementPrototypeTranslation(t *testing.T) {
 		t.Fatal("uncertainty must stop translation, never release destructive event")
 	}
 }
+
+func TestRetirementTerminalCandidate(t *testing.T) {
+	idx := rpIndex(t, rpEntry("replaced"))
+	absent := map[string]retirementAssetSnapshot{}
+	if got := idx.terminalSuccessor(rpOwner, rpOld, rpRead(absent)); got != rpNew {
+		t.Fatal(got)
+	}
+	if got := idx.decide(rpOwner, rpOld, rpRead(absent)); got != retirementUnresolved {
+		t.Fatal("absence alone must not confirm", got)
+	}
+	for _, tc := range []struct {
+		name  string
+		owner string
+		index retirementIndex
+		read  func(string) (retirementAssetSnapshot, error)
+	}{
+		{"wrong owner", rpOther, idx, rpRead(absent)},
+		{"pending", rpOwner, rpIndex(t, rpEntry("verified")), rpRead(absent)},
+		{"present original", rpOwner, idx, rpRead(map[string]retirementAssetSnapshot{rpOld: {exists: true}})},
+		{"present successor", rpOwner, idx, rpRead(map[string]retirementAssetSnapshot{rpNew: {exists: true}})},
+		{"lookup error", rpOwner, idx, func(string) (retirementAssetSnapshot, error) {
+			return retirementAssetSnapshot{}, errors.New("unavailable")
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tc.index.terminalSuccessor(tc.owner, rpOld, tc.read); got != "" {
+				t.Fatal(got)
+			}
+		})
+	}
+	chain := rpEntry("replaced")
+	chain.Asset, chain.NewAsset = rpNew, rpNext
+	if got := rpIndex(t, rpEntry("replaced"), chain).terminalSuccessor(rpOwner, rpOld, rpRead(absent)); got != "" {
+		t.Fatal("chained successor", got)
+	}
+}
