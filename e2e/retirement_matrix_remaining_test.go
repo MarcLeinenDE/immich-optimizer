@@ -141,17 +141,17 @@ func TestMobileSyncMatrixRemaining(t *testing.T) {
 			t.Fatal("larger conversion was stored instead of compact original")
 		}
 		ready := keepUser.waitReady(t, kept["id"])
-		sum := sha1Base64(t, compacted)
-		if ready.Checksum != sum {
-			t.Fatalf("no-gain server checksum %q, want %q", ready.Checksum, sum)
+		keepSum := sha1Base64(t, compacted)
+		if ready.Checksum != keepSum {
+			t.Fatalf("no-gain server checksum %q, want %q", ready.Checksum, keepSum)
 		}
 		direct := retirementFresh(t, keepUser, immichURL)
-		if !slices.Equal(direct.matches(sum, false), []string{kept["id"]}) {
-			t.Fatalf("direct no-gain backup matches %v, want %s", direct.matches(sum, false), kept["id"])
+		if !slices.Equal(direct.matches(keepSum, false), []string{kept["id"]}) {
+			t.Fatalf("direct no-gain backup matches %v, want %s", direct.matches(keepSum, false), kept["id"])
 		}
 		keepDevice := retirementFresh(t, keepUser, keepProxy)
-		if !slices.Equal(keepDevice.matches(sum, false), []string{kept["id"]}) {
-			t.Fatalf("proxy no-gain backup matches %v, want only %s; real row present=%t", keepDevice.matches(sum, false), kept["id"], keepDevice.has(kept["id"]))
+		if !slices.Equal(keepDevice.matches(keepSum, false), []string{kept["id"]}) {
+			t.Fatalf("proxy no-gain backup matches %v, want only %s; real row present=%t", keepDevice.matches(keepSum, false), kept["id"], keepDevice.has(kept["id"]))
 		}
 		t.Log("M02: no-gain conversion preserved original compact bytes and real checksum")
 	})
