@@ -231,36 +231,117 @@ func TestAndroidSyncMatrix(t *testing.T) {
 		t.Log("M06: intentional logical server purge followed by native local trash; permanent local trash emptying not asserted")
 	})
 
+	// Same isolated fixture and official app, once against the stock server
+	// and once through the experimental proxy. This is a focused M12
+	// diagnostic, not another scenario or a change to deletion policy.
 	t.Run("offline edit is not deleted by stale server version", func(t *testing.T) {
-		u := newUser(t)
-		_, proxy := startOptimizer(t, map[string]string{
+		t.Run("direct Immich control", func(t *testing.T) {
+			matrixOfflineEditAuthority(t, false)
+		})
+		t.Run("experimental optimizer", func(t *testing.T) {
+			matrixOfflineEditAuthority(t, true)
+		})
+	})
+}
+
+// Keep the official client untouched. Verify the stale local DB precondition
+// while stopped, then let its real startup/sync order decide the outcome.
+// A successful observation cannot by itself close the previously observed gap.
+func matrixOfflineEditAuthority(t *testing.T, optimized bool) {
+	t.Helper()
+	u := newUser(t)
+	control := u.add(t, "photo.png", nil)
+	endpoint, old := immichURL, ""
+	wantHidden := 0
+	if optimized {
+		_, endpoint = startOptimizer(t, map[string]string{
 			"IO_MODE": "proxy", "IO_EXPERIMENTAL_RETIREMENT_SYNC": "true",
 		}, true, sharedDir(t)+":/undone")
-		p := setUpPhone(t, proxy, u, []string{"photo.jpg"})
-		eventually(t, 3*time.Minute, "old version backed up", func() bool {
-			return p.queryInt(sqlNotBackedUp) == 0 && p.queryInt(sqlHidden) == 1
-		})
-		old := u.assetOf(t, "photo.jpg")
-		path := matrixPhotoPath(t, p, "photo.jpg")
-		matrixEnableRemoteDeletion(t, p)
-		p.shell("am force-stop " + immichApp)
-		matrixOverwrite(t, p, path)
-		retirementDelete(t, u, old, false)
-		p.restart()
-		eventuallyRestarting(t, p, 2*time.Minute, "remote trash received after local edit", func() bool {
-			return matrixRemoteRow(p, old, "is not null") == 1
-		})
-		if !matrixPresent(p, path) {
-			t.Fatal("offline edited file was removed by stale remote deletion")
-		}
-		newSum := sha1Base64(t, filepath.Join(mediaDir, "plain.jpg"))
-		eventuallyRestarting(t, p, 3*time.Minute, "edited version becomes independently backed up", func() bool {
-			return p.queryInt("select count(*) from local_asset_entity where checksum='"+newSum+"'") == 1 &&
-				p.queryInt(sqlNotBackedUp) == 0 && p.queryInt(sqlHidden+" and deleted_at is null") == 1
-		})
-		if got := call(t, u.key, http.MethodGet, "/assets/"+old, nil, nil); got != http.StatusOK {
-			t.Fatal("old server asset was not retained in its trash")
-		}
-		t.Log("M12: offline changed file survived stale server trash and reached backup")
+		wantHidden = 1
+	} else {
+		old = u.add(t, "photo.jpg", nil).ID
+	}
+	p := setUpPhone(t, endpoint, u, []string{"photo.jpg", "photo.png"})
+	oldSum := sha1Base64(t, filepath.Join(mediaDir, "photo.jpg"))
+	newSum := sha1Base64(t, filepath.Join(mediaDir, "plain.jpg"))
+	newHex := fileSHA1(t, filepath.Join(mediaDir, "plain.jpg"))
+	eventuallyRestarting(t, p, 3*time.Minute, "original and independent control backed up", func() bool {
+		return p.queryInt("select count(*) from local_asset_entity") == 2 &&
+			p.queryInt("select count(*) from local_asset_entity where name='photo.jpg' and checksum='"+oldSum+"'") == 1 &&
+			p.queryInt(sqlNotBackedUp) == 0 && p.queryInt(sqlHidden) == wantHidden
 	})
+	if optimized {
+		old = u.assetOf(t, "photo.jpg")
+	}
+	path, controlPath := matrixPhotoPath(t, p, "photo.jpg"), matrixPhotoPath(t, p, "photo.png")
+	id := p.queryInt("select cast(id as integer) from local_asset_entity where name='photo.jpg'")
+	if id <= 0 {
+		t.Fatal("M12: fixture lacks MediaStore ID")
+	}
+	matrixEnableRemoteDeletion(t, p)
+	retirementDelete(t, u, control.ID, false)
+	eventuallyRestarting(t, p, 2*time.Minute, "positive native deletion control", func() bool {
+		return matrixRemoteRow(p, control.ID, "is not null") == 1 && !matrixPresent(p, controlPath)
+	})
+	retirementRestore(t, u, control.ID)
+	eventuallyRestarting(t, p, 2*time.Minute, "positive native restoration control", func() bool {
+		return matrixRemoteRow(p, control.ID, "is null") == 1 && matrixPresent(p, controlPath)
+	})
+
+	p.shell("am force-stop " + immichApp)
+	matrixOverwrite(t, p, path)
+	currentHash := func() string {
+		fields := strings.Fields(p.shell("sha1sum "+path+" 2>/dev/null || true"))
+		if len(fields) == 0 {
+			return ""
+		}
+		return fields[0]
+	}
+	mediaRow := func() string {
+		return strings.TrimSpace(p.shell(fmt.Sprintf("content query --uri content://media/external/images/media/%d --projection _id:is_trashed:_data 2>&1 || true", id)))
+	}
+	stale := p.queryInt(fmt.Sprintf("select count(*) from local_asset_entity where cast(id as integer)=%d and checksum='%s'", id, oldSum))
+	if stale != 1 || currentHash() != newHex {
+		t.Fatal("M12: failed to establish stale local DB checksum with changed fixture bytes")
+	}
+	t.Logf("M12 precondition optimized=%t id=%d old_db_sha1=%s new_file_sha1=%s media=%s", optimized, id, oldSum, newHex, mediaRow())
+	retirementDelete(t, u, old, false)
+	if !u.asset(t, old).IsTrashed {
+		t.Fatal("M12: old server version did not enter trash")
+	}
+	logState := func() {
+		t.Helper()
+		t.Logf("M12 observed optimized=%t id=%d old_db_rows=%d new_db_rows=%d remote_trashed=%d actual_sha1=%s media=%s",
+			optimized, id,
+			p.queryInt("select count(*) from local_asset_entity where checksum='"+oldSum+"'"),
+			p.queryInt("select count(*) from local_asset_entity where checksum='"+newSum+"'"),
+			matrixRemoteRow(p, old, "is not null"), currentHash(), mediaRow())
+		t.Logf("M12 fixture directory (including any device-trash bytes): %s", p.shell("find "+filepath.Dir(path)+" -type f -exec sha1sum {} \\; 2>&1 || true"))
+	}
+	assertBytes := func() {
+		t.Helper()
+		if currentHash() != newHex {
+			logState()
+			t.Fatal("M12: unbacked edited bytes disappeared or changed at active path")
+		}
+	}
+	// Launch without waiting for a rendered screen so the first observations
+	// are not delayed by the UI. Do not repair or restore the fixture here.
+	p.launch()
+	eventually(t, 2*time.Minute, "old server trash received without losing edit", func() bool {
+		assertBytes()
+		return matrixRemoteRow(p, old, "is not null") == 1
+	})
+	logState()
+	eventuallyRestarting(t, p, 3*time.Minute, "edited version independently backed up", func() bool {
+		assertBytes()
+		return p.queryInt("select count(*) from local_asset_entity where checksum='"+newSum+"'") == 1 &&
+			p.queryInt(sqlNotBackedUp) == 0 && p.queryInt(sqlHidden+" and deleted_at is null") == wantHidden
+	})
+	if !matrixPresent(p, controlPath) || !u.asset(t, old).IsTrashed {
+		t.Fatal("M12: unrelated control or old server trash changed")
+	}
+	assertBytes()
+	logState()
+	t.Logf("M12 observed survival optimized=%t; prior unsafe result not invalidated by this observation", optimized)
 }
