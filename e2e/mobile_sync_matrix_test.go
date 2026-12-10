@@ -231,7 +231,7 @@ func TestAndroidSyncMatrix(t *testing.T) {
 		id := p.queryInt("select cast(id as integer) from local_asset_entity where name='photo.jpg'")
 		last := ""
 		observe := func() bool {
-			remote := p.queryInt("select count(*) from remote_asset_entity where id='"+next+"'")
+			remote := p.queryInt("select count(*) from remote_asset_entity where id='" + next + "'")
 			alias := p.queryInt(sqlHidden + " and checksum='" + old.Checksum + "'")
 			local := p.queryInt("select count(*) from local_asset_entity where name='photo.jpg'")
 			reuploaded := p.queryInt(sqlRemote + " and checksum='" + old.Checksum + "'")
