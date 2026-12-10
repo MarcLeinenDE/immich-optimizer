@@ -205,51 +205,33 @@ func TestAndroidSyncMatrix(t *testing.T) {
 		if !matrixPresent(p, originalPath) {
 			t.Fatal("technical purge deleted local original")
 		}
-		retirementDelete(t, u, next, false)
-		eventuallyRestarting(t, p, 2*time.Minute, "intentional successor trash removes local file from active gallery", func() bool {
-			return matrixRemoteRow(p, next, "is not null") == 1 && !matrixPresent(p, originalPath)
-		})
-		if !matrixPresent(p, controlPath) {
-			t.Fatal("intentional deletion affected unrelated photo")
-		}
-		retirementRestore(t, u, next)
-		eventuallyRestarting(t, p, 2*time.Minute, "intentional successor restore restores local file", func() bool {
-			return matrixRemoteRow(p, next, "is null") == 1 && matrixPresent(p, originalPath)
-		})
-		t.Log("M05/M06/M07: native permission, technical retirement protection and intentional trash/restore verified")
+		matrixRestorePurge(t, p, u, next, old.Checksum, originalPath, control.ID, controlPath, true)
+	})
 
-		// A restored path alone does not establish that the phone has
-		// reindexed the restored asset and its original-checksum alias.
-		// Test the ordinary fully synchronized restore -> purge workflow.
-		eventuallyRestarting(t, p, 2*time.Minute, "restored local checksum and active backup indexed", func() bool {
-			return p.queryInt("select count(*) from local_asset_entity where name='photo.jpg' and checksum='"+old.Checksum+"'") == 1 &&
-				p.queryInt(sqlHidden+" and deleted_at is null and checksum='"+old.Checksum+"'") == 1 &&
-				p.queryInt(sqlNotBackedUp) == 0
+	// One direct native control to distinguish the remaining M06 gap
+	// from a limitation of the original app. No synthetic aliases here.
+	t.Run("direct Immich restore and purge control", func(t *testing.T) {
+		u := newUser(t)
+		original := u.add(t, "photo.jpg", nil)
+		control := u.add(t, "plain.jpg", nil)
+		p := setUpPhone(t, immichURL, u, []string{"photo.jpg", "plain.jpg"})
+		eventuallyRestarting(t, p, 3*time.Minute, "direct original backups matched", func() bool {
+			return p.queryInt(sqlRemote) == 2 && p.queryInt(sqlNotBackedUp) == 0 &&
+				p.queryInt("select count(*) from local_asset_entity") == 2
 		})
-		// Log changes in independently observed states rather than repeating
-		// the same combined timeout without evidence of a possible reupload.
-		id := p.queryInt("select cast(id as integer) from local_asset_entity where name='photo.jpg'")
-		last := ""
-		observe := func() bool {
-			remote := p.queryInt("select count(*) from remote_asset_entity where id='" + next + "'")
-			alias := p.queryInt(sqlHidden + " and checksum='" + old.Checksum + "'")
-			local := p.queryInt("select count(*) from local_asset_entity where name='photo.jpg'")
-			reuploaded := p.queryInt(sqlRemote + " and checksum='" + old.Checksum + "'")
-			present := matrixPresent(p, originalPath)
-			state := fmt.Sprintf("successor=%d alias=%d local=%d original_checksum_remote=%d active_path=%t", remote, alias, local, reuploaded, present)
-			if state != last {
-				t.Logf("M06 purge state: %s; media=%s", state, strings.TrimSpace(p.shell(fmt.Sprintf("content query --uri content://media/external/images/media/%d --projection _id:is_trashed:_data 2>&1 || true", id))))
-				last = state
-			}
-			return remote == 0 && !present && reuploaded == 0
-		}
-		observe()
-		retirementDelete(t, u, next, true)
-		eventuallyRestarting(t, p, 2*time.Minute, "logical successor purged and local file moved out of the active gallery", observe)
-		if !matrixPresent(p, controlPath) || u.asset(t, control.ID).IsTrashed {
-			t.Fatal("logical purge affected unrelated control")
-		}
-		t.Log("M06: intentional logical server purge followed by native local trash; permanent local trash emptying not asserted")
+		originalPath := matrixPhotoPath(t, p, "photo.jpg")
+		controlPath := matrixPhotoPath(t, p, "plain.jpg")
+		matrixEnableRemoteDeletion(t, p)
+		// Same permission/restore positive control as the proxy case.
+		retirementDelete(t, u, control.ID, false)
+		eventuallyRestarting(t, p, 2*time.Minute, "direct control file moved to trash", func() bool {
+			return matrixRemoteRow(p, control.ID, "is not null") == 1 && !matrixPresent(p, controlPath)
+		})
+		retirementRestore(t, u, control.ID)
+		eventuallyRestarting(t, p, 2*time.Minute, "direct control file restored", func() bool {
+			return matrixRemoteRow(p, control.ID, "is null") == 1 && matrixPresent(p, controlPath)
+		})
+		matrixRestorePurge(t, p, u, original.ID, original.Checksum, originalPath, control.ID, controlPath, false)
 	})
 
 	// The native client limitation has been reproduced both directly and
@@ -270,6 +252,69 @@ func TestAndroidSyncMatrix(t *testing.T) {
 			matrixOfflineEditAuthority(t, true, true)
 		})
 	})
+}
+
+// BackupSelection.selected is enum index 0 in the pinned app v3.4.2.
+// This read-only query reproduces the local selected-album join needed by
+// getAssetsFromBackupAlbums. Never repair the client's database here.
+func matrixSelectedAlbumLinks(p phone, sum string) int {
+	return p.queryInt("select count(*) from local_album_asset_entity aa join local_album_entity a on a.id=aa.album_id join local_asset_entity l on l.id=aa.asset_id where a.backup_selection=0 and l.checksum='" + sum + "'")
+}
+
+func matrixRestorePurge(t *testing.T, p phone, u *user, target, sum, path, control, controlPath string, optimized bool) {
+	t.Helper()
+	id := p.queryInt("select cast(id as integer) from local_asset_entity where checksum='" + sum + "'")
+	beforeLinks := matrixSelectedAlbumLinks(p, sum)
+	if id <= 0 || beforeLinks <= 0 {
+		t.Fatalf("M06 fixture not in a selected album: optimized=%t id=%d selected_links=%d", optimized, id, beforeLinks)
+	}
+	retirementDelete(t, u, target, false)
+	eventuallyRestarting(t, p, 2*time.Minute, "intentional target trash removes local file from active gallery", func() bool {
+		return matrixRemoteRow(p, target, "is not null") == 1 && !matrixPresent(p, path)
+	})
+	if !matrixPresent(p, controlPath) {
+		t.Fatal("intentional deletion affected unrelated photo")
+	}
+	retirementRestore(t, u, target)
+	eventuallyRestarting(t, p, 2*time.Minute, "intentional target restore restores local file", func() bool {
+		return matrixRemoteRow(p, target, "is null") == 1 && matrixPresent(p, path)
+	})
+	t.Logf("M06 optimized=%t: permission and intentional trash/restore verified; selected_links_before=%d after_restore=%d", optimized, beforeLinks, matrixSelectedAlbumLinks(p, sum))
+
+	eventuallyRestarting(t, p, 2*time.Minute, "restored local checksum and active backup indexed", func() bool {
+		if p.queryInt("select count(*) from local_asset_entity where name='photo.jpg' and checksum='"+sum+"'") != 1 ||
+			p.queryInt(sqlNotBackedUp) != 0 {
+			return false
+		}
+		if optimized {
+			return p.queryInt(sqlHidden+" and deleted_at is null and checksum='"+sum+"'") == 1
+		}
+		return matrixRemoteRow(p, target, "is null") == 1
+	})
+	// Do not wait for or manipulate album links: observe whether the
+	// normal completed restore has recreated the required association.
+	last := ""
+	observe := func() bool {
+		remote := p.queryInt("select count(*) from remote_asset_entity where id='" + target + "'")
+		alias := p.queryInt(sqlHidden + " and checksum='" + sum + "'")
+		local := p.queryInt("select count(*) from local_asset_entity where name='photo.jpg'")
+		links := matrixSelectedAlbumLinks(p, sum)
+		reuploaded := p.queryInt(sqlRemote + " and checksum='" + sum + "' and id<>'" + target + "'")
+		present := matrixPresent(p, path)
+		state := fmt.Sprintf("successor=%d alias=%d local=%d selected_links=%d original_checksum_remote=%d active_path=%t", remote, alias, local, links, reuploaded, present)
+		if state != last {
+			t.Logf("M06 optimized=%t purge state: %s; media=%s", optimized, state, strings.TrimSpace(p.shell(fmt.Sprintf("content query --uri content://media/external/images/media/%d --projection _id:is_trashed:_data 2>&1 || true", id))))
+			last = state
+		}
+		return remote == 0 && alias == 0 && !present && reuploaded == 0
+	}
+	observe()
+	retirementDelete(t, u, target, true)
+	eventuallyRestarting(t, p, 2*time.Minute, "logical target purged and local file moved out of the active gallery", observe)
+	if !matrixPresent(p, controlPath) || u.asset(t, control).IsTrashed {
+		t.Fatal("logical purge affected unrelated control")
+	}
+	t.Logf("M06 optimized=%t: intentional logical server purge followed by native local trash; permanent local trash emptying not asserted", optimized)
 }
 
 // Keep the official client untouched. Verify the stale local DB precondition
