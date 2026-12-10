@@ -34,8 +34,15 @@ func matrixCleanupNode(t *testing.T, p phone, class, prefix string, scroll int) 
 			if label != "" || n.Text != "" {
 				seen = append(seen, label+" "+n.Text)
 			}
-			if (class == "" || strings.HasSuffix(n.Class, "."+class)) &&
-				(strings.HasPrefix(label, prefix) || strings.HasPrefix(n.Text, prefix) || strings.HasPrefix(label, "Scan / "+prefix)) {
+			matches := strings.HasPrefix(label, prefix) || strings.HasPrefix(n.Text, prefix)
+			// Flutter prefixes the scan summary with its step number when
+			// the result is empty. Match the exact summary segment only.
+			if strings.HasPrefix(prefix, "Found ") {
+				for _, segment := range strings.Split(label, " / ") {
+					matches = matches || strings.HasPrefix(segment, prefix)
+				}
+			}
+			if (class == "" || strings.HasSuffix(n.Class, "."+class)) && matches {
 				return n
 			}
 		}
@@ -128,13 +135,15 @@ func TestAndroidFreeUpSpaceMatrix(t *testing.T) {
 	if !strings.Contains(report, "("+wantSize+")") {
 		t.Errorf("M14: UI size %q differs from actual local original %d bytes (%s)", report, localBytes, wantSize)
 	}
+	t.Logf("M14 initial scan: %s; expected original size %s", report, wantSize)
 	// The same selected album contains every fixture. Keeping it must
 	// exclude the otherwise eligible photo, then clearing it must restore
 	// the candidate. Verify the app's own result rather than our SQL model.
 	album := filepath.Base(filepath.Dir(paths["photo.jpg"]))
 	matrixCleanupTap(t, p, "", album, -1)
 	matrixCleanupTap(t, p, "Button", "Scan", 1)
-	matrixCleanupNode(t, p, "", "Found 0 backed up assets", -1)
+	empty := matrixCleanupNode(t, p, "", "Found 0 backed up assets", -1)
+	t.Logf("M14 protected album: %s", empty.label())
 	matrixCleanupTap(t, p, "", album, -1)
 	matrixCleanupTap(t, p, "Button", "Scan", 1)
 	matrixCleanupNode(t, p, "", "Found 1 backed up assets", -1)

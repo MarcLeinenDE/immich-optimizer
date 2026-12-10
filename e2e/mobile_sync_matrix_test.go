@@ -218,13 +218,34 @@ func TestAndroidSyncMatrix(t *testing.T) {
 		})
 		t.Log("M05/M06/M07: native permission, technical retirement protection and intentional trash/restore verified")
 
-		// An explicit force-delete of the current logical backup must follow
-		// native remote-deletion semantics, not technical retirement.
-		retirementDelete(t, u, next, true)
-		eventuallyRestarting(t, p, 2*time.Minute, "logical successor purged and local file moved out of the active gallery", func() bool {
-			return p.queryInt("select count(*) from remote_asset_entity where id='"+next+"'") == 0 &&
-				!matrixPresent(p, originalPath)
+		// A restored path alone does not establish that the phone has
+		// reindexed the restored asset and its original-checksum alias.
+		// Test the ordinary fully synchronized restore -> purge workflow.
+		eventuallyRestarting(t, p, 2*time.Minute, "restored local checksum and active backup indexed", func() bool {
+			return p.queryInt("select count(*) from local_asset_entity where name='photo.jpg' and checksum='"+old.Checksum+"'") == 1 &&
+				p.queryInt(sqlHidden+" and deleted_at is null and checksum='"+old.Checksum+"'") == 1 &&
+				p.queryInt(sqlNotBackedUp) == 0
 		})
+		// Log changes in independently observed states rather than repeating
+		// the same combined timeout without evidence of a possible reupload.
+		id := p.queryInt("select cast(id as integer) from local_asset_entity where name='photo.jpg'")
+		last := ""
+		observe := func() bool {
+			remote := p.queryInt("select count(*) from remote_asset_entity where id='"+next+"'")
+			alias := p.queryInt(sqlHidden + " and checksum='" + old.Checksum + "'")
+			local := p.queryInt("select count(*) from local_asset_entity where name='photo.jpg'")
+			reuploaded := p.queryInt(sqlRemote + " and checksum='" + old.Checksum + "'")
+			present := matrixPresent(p, originalPath)
+			state := fmt.Sprintf("successor=%d alias=%d local=%d original_checksum_remote=%d active_path=%t", remote, alias, local, reuploaded, present)
+			if state != last {
+				t.Logf("M06 purge state: %s; media=%s", state, strings.TrimSpace(p.shell(fmt.Sprintf("content query --uri content://media/external/images/media/%d --projection _id:is_trashed:_data 2>&1 || true", id))))
+				last = state
+			}
+			return remote == 0 && !present && reuploaded == 0
+		}
+		observe()
+		retirementDelete(t, u, next, true)
+		eventuallyRestarting(t, p, 2*time.Minute, "logical successor purged and local file moved out of the active gallery", observe)
 		if !matrixPresent(p, controlPath) || u.asset(t, control.ID).IsTrashed {
 			t.Fatal("logical purge affected unrelated control")
 		}
