@@ -261,6 +261,14 @@ func eventually(t *testing.T, timeout time.Duration, what string, check func() b
 // logs it in to the proxy as u and switches backup on for that album.
 func setUpPhone(t *testing.T, proxyURL string, u *user, samples []string) phone {
 	t.Helper()
+	return setUpPhoneFixtures(t, proxyURL, u, samples, false)
+}
+
+// The cleanup date filter needs fixtures older than its cutoff. Set their
+// file timestamps before MediaStore scans them; the real app still reads
+// and indexes the fixtures itself.
+func setUpPhoneFixtures(t *testing.T, proxyURL string, u *user, samples []string, oldFixtures bool) phone {
+	t.Helper()
 	p := phone{t}
 	album := "io" + randomName()
 	dir := "/sdcard/DCIM/" + album
@@ -294,6 +302,9 @@ func setUpPhone(t *testing.T, proxyURL string, u *user, samples []string) phone 
 	p.shell("mkdir -p " + dir)
 	for _, s := range samples {
 		p.adb("push", filepath.Join(mediaDir, s), dir+"/"+s)
+		if oldFixtures {
+			p.shell("touch -t 202001010000 " + dir + "/" + s)
+		}
 		p.shell("am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d file://" + dir + "/" + s)
 	}
 

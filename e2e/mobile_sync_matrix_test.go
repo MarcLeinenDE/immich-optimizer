@@ -217,6 +217,18 @@ func TestAndroidSyncMatrix(t *testing.T) {
 			return matrixRemoteRow(p, next, "is null") == 1 && matrixPresent(p, originalPath)
 		})
 		t.Log("M05/M06/M07: native permission, technical retirement protection and intentional trash/restore verified")
+
+		// An explicit force-delete of the current logical backup must follow
+		// native remote-deletion semantics, not technical retirement.
+		retirementDelete(t, u, next, true)
+		eventuallyRestarting(t, p, 2*time.Minute, "logical successor purged and local file moved out of the active gallery", func() bool {
+			return p.queryInt("select count(*) from remote_asset_entity where id='"+next+"'") == 0 &&
+				!matrixPresent(p, originalPath)
+		})
+		if !matrixPresent(p, controlPath) || u.asset(t, control.ID).IsTrashed {
+			t.Fatal("logical purge affected unrelated control")
+		}
+		t.Log("M06: intentional logical server purge followed by native local trash; permanent local trash emptying not asserted")
 	})
 
 	t.Run("offline edit is not deleted by stale server version", func(t *testing.T) {

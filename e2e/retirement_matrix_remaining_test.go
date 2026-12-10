@@ -140,9 +140,18 @@ func TestMobileSyncMatrixRemaining(t *testing.T) {
 		if !bytes.Equal(retirementOriginal(t, keepUser, immichURL, kept["id"]), converted) {
 			t.Fatal("larger conversion was stored instead of compact original")
 		}
+		ready := keepUser.waitReady(t, kept["id"])
+		sum := sha1Base64(t, compacted)
+		if ready.Checksum != sum {
+			t.Fatalf("no-gain server checksum %q, want %q", ready.Checksum, sum)
+		}
+		direct := retirementFresh(t, keepUser, immichURL)
+		if !slices.Equal(direct.matches(sum, false), []string{kept["id"]}) {
+			t.Fatalf("direct no-gain backup matches %v, want %s", direct.matches(sum, false), kept["id"])
+		}
 		keepDevice := retirementFresh(t, keepUser, keepProxy)
-		if !slices.Equal(keepDevice.matches(sha1Base64(t, compacted), false), []string{kept["id"]}) {
-			t.Fatal("unchanged video not recognized as backup")
+		if !slices.Equal(keepDevice.matches(sum, false), []string{kept["id"]}) {
+			t.Fatalf("proxy no-gain backup matches %v, want only %s; real row present=%t", keepDevice.matches(sum, false), kept["id"], keepDevice.has(kept["id"]))
 		}
 		t.Log("M02: no-gain conversion preserved original compact bytes and real checksum")
 	})
@@ -159,17 +168,18 @@ func TestMobileSyncMatrixRemaining(t *testing.T) {
 - name: jxl-again
   command: |
     djxl "{{.src_folder}}/{{.name}}.{{.extension}}" "{{.dst_folder}}/pixels.png" \
-    && cjxl "{{.dst_folder}}/pixels.png" -q 40 "{{.dst_folder}}/{{.name}}.jxl"
+    && cjxl "{{.dst_folder}}/pixels.png" -q 40 "{{.dst_folder}}/{{.name}}.jxl" \
+    && rm "{{.dst_folder}}/pixels.png"
   extensions: [jxl]
 `
 		if err := os.WriteFile(filepath.Join(cfg, "tasks.yaml"), []byte(tasks), 0o644); err != nil {
 			t.Fatal(err)
 		}
 		env := map[string]string{"IO_TASKS_FILE": "/matrix/tasks.yaml"}
-		code, _, log := runLibrary(t, u, dir, env, cfg+":/matrix:ro")
+		code, out, log := runLibrary(t, u, dir, env, cfg+":/matrix:ro")
 		first := replacedBy(log, original.ID)
 		if code != 0 || first == "" {
-			t.Fatal("first library conversion failed")
+			t.Fatalf("first library conversion (exit %d):\n%s", code, out)
 		}
 		_, proxy := startOptimizer(t, map[string]string{
 			"IO_MODE": "proxy", "IO_EXPERIMENTAL_RETIREMENT_SYNC": "true",
@@ -182,10 +192,10 @@ func TestMobileSyncMatrixRemaining(t *testing.T) {
 		}
 		u.tag(t, tagConvert, first)
 		env["E2E_TAGS"] = "own"
-		code, _, log = runLibrary(t, u, dir, env, cfg+":/matrix:ro")
+		code, out, log = runLibrary(t, u, dir, env, cfg+":/matrix:ro")
 		second := replacedBy(log, first)
 		if code != 0 || second == "" || second == first {
-			t.Fatal("second library conversion failed")
+			t.Fatalf("second library conversion (exit %d):\n%s", code, out)
 		}
 		control := retirementFresh(t, u, immichURL)
 		if !control.trashed(first) || !control.trashed(original.ID) || !control.has(second) ||
