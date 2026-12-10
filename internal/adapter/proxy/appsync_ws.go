@@ -299,10 +299,19 @@ func (s *Server) hiddenUploadReady(ctx context.Context, auth http.Header, payloa
 	// The real asset's own fields, with the ones that make it the hidden
 	// entry replaced: whatever else this version of the message carries
 	// stays as the app expects it.
+	favorite, known := asset["isFavorite"].(bool)
 	for k, v := range hiddenAsset(id, owner, sum) {
 		asset[k] = v
 	}
+	if known {
+		asset["isFavorite"] = favorite
+	}
 	exif["assetId"] = id
+	if m.Size > 0 {
+		exif["fileSizeInByte"] = m.Size
+	} else {
+		exif["fileSizeInByte"] = nil
+	}
 	out, err := json.Marshal([]any{name, map[string]any{"asset": asset, "exif": exif}})
 	if err != nil {
 		return nil

@@ -141,6 +141,10 @@ type syncLine struct {
 // syncInjector adds the hidden entries to one sync stream response.
 type syncInjector struct {
 	retirement *retirementStreamWriter
+
+	// Original-side metadata for the app's local cleanup selection.
+	includeExif bool
+	favorites   map[[16]byte]bool
 	// assetType is the asset line type the client asked for ("AssetV1" or
 	// "AssetV2"), or "" when it asked for no assets.
 	assetType string
@@ -287,12 +291,14 @@ func (in *syncInjector) extra(line []byte) [][]byte {
 
 	case in.assetType:
 		var d struct {
-			ID        string  `json:"id"`
-			DeletedAt *string `json:"deletedAt"`
+			ID         string  `json:"id"`
+			DeletedAt  *string `json:"deletedAt"`
+			IsFavorite *bool   `json:"isFavorite"`
 		}
 		if json.Unmarshal(l.Data, &d) != nil || hiddenID(d.ID) == "" {
 			return nil
 		}
+		in.rememberFavorite(d.ID, d.IsFavorite)
 		if d.DeletedAt != nil {
 			if in.trashed == nil {
 				in.trashed = map[string]string{}
@@ -353,6 +359,11 @@ func (in *syncInjector) entry(assetID string, m *entity.Marker, ack string) [][]
 	} else if since != "" {
 		asset["deletedAt"] = since
 	}
+	if key, ok := uuidKey(assetID); ok {
+		if favorite, known := in.favorites[key]; known {
+			asset["isFavorite"] = favorite
+		}
+	}
 	data, _ := json.Marshal(asset)
 	if in.done == nil {
 		in.done, in.sentTrash = map[string]bool{}, map[string]string{}
@@ -361,7 +372,42 @@ func (in *syncInjector) entry(assetID string, m *entity.Marker, ack string) [][]
 	in.sentTrash[assetID], _ = asset["deletedAt"].(string)
 	in.Injected++
 	lines := [][]byte{encodeLine(syncLine{Type: in.assetType, Data: data, Ack: ack})}
+	if in.includeExif && m.Size > 0 {
+		// The alias describes the original bytes on the device, not the
+		// converted file's EXIF. Never modify the real asset's EXIF.
+		exif, _ := json.Marshal(hiddenOriginalExif(id, m.Size))
+		lines = append(lines, encodeLine(syncLine{Type: "AssetExifV1", Data: exif, Ack: hiddenAckPrefix + "exif|" + assetID}))
+	}
 	return append(lines, in.cloudLine(assetID)...)
+}
+
+func (in *syncInjector) rememberFavorite(id string, favorite *bool) {
+	key, ok := uuidKey(id)
+	if !ok || favorite == nil {
+		return
+	}
+	if in.favorites == nil {
+		in.favorites = make(map[[16]byte]bool)
+	}
+	if _, found := in.favorites[key]; found || len(in.favorites) < maxAlive {
+		in.favorites[key] = *favorite
+	}
+}
+
+// All fields except the asset ID are nullable in Immich v3.4.2.
+// The only original EXIF value we can assert here is its recorded byte size.
+func hiddenOriginalExif(id string, size int64) map[string]any {
+	exif := map[string]any{"assetId": id, "fileSizeInByte": size}
+	for _, field := range []string{
+		"description", "exifImageWidth", "exifImageHeight", "orientation",
+		"dateTimeOriginal", "modifyDate", "timeZone", "latitude", "longitude",
+		"projectionType", "city", "state", "country", "make", "model",
+		"lensModel", "fNumber", "focalLength", "iso", "exposureTime",
+		"profileDescription", "rating", "fps",
+	} {
+		exif[field] = nil
+	}
+	return exif
 }
 
 // trashedSince says since when an asset whose line did not say "in the trash"
@@ -444,7 +490,7 @@ func hiddenAsset(id, owner string, sum []byte) map[string]any {
 		"duration":         nil,
 		"type":             "IMAGE",
 		"deletedAt":        nil,
-		"isFavorite":       false,
+		"isFavorite":       true, // Unknown state: err on the side of keeping local media.
 		"visibility":       "hidden",
 		"livePhotoVideoId": nil,
 		"stackId":          nil,
@@ -515,6 +561,22 @@ func assetLineType(body []byte) string {
 		}
 	}
 	return t
+}
+
+// requestsAssetExif reports whether the client requested the EXIF stream.
+func requestsAssetExif(body []byte) bool {
+	var req struct {
+		Types []string `json:"types"`
+	}
+	if json.Unmarshal(body, &req) != nil {
+		return false
+	}
+	for _, typ := range req.Types {
+		if typ == "AssetExifsV1" {
+			return true
+		}
+	}
+	return false
 }
 
 // userCache remembers which user a set of credentials belongs to. It is only
@@ -630,8 +692,9 @@ func (s *Server) serveSyncStream(w http.ResponseWriter, r *http.Request) {
 	}
 
 	in := &syncInjector{
-		assetType: assetLineType(body),
-		ownerID:   func() (string, error) { return s.userID(r.Context(), r.Header) },
+		assetType:   assetLineType(body),
+		includeExif: requestsAssetExif(body),
+		ownerID:     func() (string, error) { return s.userID(r.Context(), r.Header) },
 		marker: func(assetID string) *entity.Marker {
 			m, err := immich.GetMarker(r.Context(), s.client, s.cfg.UpstreamURL.String(), immich.AuthHeaders(r.Header), assetID)
 			if err != nil && r.Context().Err() == nil {
@@ -639,13 +702,14 @@ func (s *Server) serveSyncStream(w http.ResponseWriter, r *http.Request) {
 			}
 			return m
 		},
-		state: func(assetID string) (string, bool) {
-			since, known, err := s.assetTrashedSince(r.Context(), r.Header, assetID)
-			if err != nil && r.Context().Err() == nil {
-				s.logger.Warnf("App sync: could not read asset %s: %v", assetID, err)
-			}
-			return since, known
-		},
+	}
+	in.state = func(assetID string) (string, bool) {
+		since, known, favorite, err := s.assetSyncState(r.Context(), r.Header, assetID)
+		if err != nil && r.Context().Err() == nil {
+			s.logger.Warnf("App sync: could not read asset %s: %v", assetID, err)
+		}
+		in.rememberFavorite(assetID, favorite)
+		return since, known
 	}
 	if os.Getenv("IO_EXPERIMENTAL_RETIREMENT_SYNC") == "true" && in.assetType != "" {
 		owner, err := in.owned()
@@ -676,40 +740,41 @@ func (s *Server) serveSyncStream(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// assetTrashedSince asks Immich whether an asset is in the trash. Immich's
+// assetSyncState asks Immich about the asset trash and favorite state. Immich's
 // answer does not say since when; the time of its last change stands in for
 // it, which is when it was trashed unless something changed it afterwards.
-func (s *Server) assetTrashedSince(ctx context.Context, h http.Header, assetID string) (since string, known bool, err error) {
+func (s *Server) assetSyncState(ctx context.Context, h http.Header, assetID string) (since string, known bool, favorite *bool, err error) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	target := strings.TrimRight(s.cfg.UpstreamURL.String(), "/") + "/api/assets/" + url.PathEscape(assetID)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	if err != nil {
-		return "", false, err
+		return "", false, nil, err
 	}
 	req.Header = immich.AuthHeaders(h)
 	resp, err := s.client.Do(req)
 	if err != nil {
-		return "", false, err
+		return "", false, nil, err
 	}
 	defer resp.Body.Close()
 	var a struct {
-		IsTrashed bool   `json:"isTrashed"`
-		UpdatedAt string `json:"updatedAt"`
+		IsTrashed  bool   `json:"isTrashed"`
+		UpdatedAt  string `json:"updatedAt"`
+		IsFavorite *bool  `json:"isFavorite"`
 	}
 	if resp.StatusCode != http.StatusOK {
-		return "", false, fmt.Errorf("status %d", resp.StatusCode)
+		return "", false, nil, fmt.Errorf("status %d", resp.StatusCode)
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&a); err != nil {
-		return "", false, err
+		return "", false, nil, err
 	}
 	if !a.IsTrashed {
-		return "", true, nil
+		return "", true, a.IsFavorite, nil
 	}
 	if a.UpdatedAt == "" {
 		a.UpdatedAt = time.Now().UTC().Format("2006-01-02T15:04:05.000Z")
 	}
-	return a.UpdatedAt, true, nil
+	return a.UpdatedAt, true, a.IsFavorite, nil
 }
 
 // serveSyncAck removes the tokens of proxy-made lines from an
