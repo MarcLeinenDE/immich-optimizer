@@ -288,7 +288,14 @@ func matrixOfflineEditAuthority(t *testing.T, optimized bool) {
 	})
 
 	p.shell("am force-stop " + immichApp)
-	matrixOverwrite(t, p, path)
+	mediaRow := func() string {
+		return strings.TrimSpace(p.shell(fmt.Sprintf("content query --uri content://media/external/images/media/%d --projection _id:is_trashed:_data:date_modified:_size:width:height 2>&1 || true", id)))
+	}
+	beforeEdit := mediaRow()
+	// Model an external editor whose change has not yet been explicitly
+	// scanned by MediaStore. Do not freeze timestamps or manipulate the
+	// local database. Record whether Android notices the write itself.
+	p.adb("push", filepath.Join(mediaDir, "plain.jpg"), path)
 	currentHash := func() string {
 		fields := strings.Fields(p.shell("sha1sum " + path + " 2>/dev/null || true"))
 		if len(fields) == 0 {
@@ -296,14 +303,12 @@ func matrixOfflineEditAuthority(t *testing.T, optimized bool) {
 		}
 		return fields[0]
 	}
-	mediaRow := func() string {
-		return strings.TrimSpace(p.shell(fmt.Sprintf("content query --uri content://media/external/images/media/%d --projection _id:is_trashed:_data 2>&1 || true", id)))
-	}
 	stale := p.queryInt(fmt.Sprintf("select count(*) from local_asset_entity where cast(id as integer)=%d and checksum='%s'", id, oldSum))
 	if stale != 1 || currentHash() != newHex {
 		t.Fatal("M12: failed to establish stale local DB checksum with changed fixture bytes")
 	}
-	t.Logf("M12 precondition optimized=%t id=%d old_db_sha1=%s new_file_sha1=%s media=%s", optimized, id, oldSum, newHex, mediaRow())
+	t.Logf("M12 before edit optimized=%t media=%s", optimized, beforeEdit)
+	t.Logf("M12 precondition delayed_scan=true optimized=%t id=%d old_db_sha1=%s new_file_sha1=%s media=%s", optimized, id, oldSum, newHex, mediaRow())
 	retirementDelete(t, u, old, false)
 	if !u.asset(t, old).IsTrashed {
 		t.Fatal("M12: old server version did not enter trash")
@@ -332,6 +337,9 @@ func matrixOfflineEditAuthority(t *testing.T, optimized bool) {
 		return matrixRemoteRow(p, old, "is not null") == 1
 	})
 	logState()
+	// If the edited bytes survived remote deletion, let the external
+	// editor finish indexing now and require successful normal backup.
+	p.shell("am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d file://" + path)
 	eventuallyRestarting(t, p, 3*time.Minute, "edited version independently backed up", func() bool {
 		assertBytes()
 		return p.queryInt("select count(*) from local_asset_entity where checksum='"+newSum+"'") == 1 &&
