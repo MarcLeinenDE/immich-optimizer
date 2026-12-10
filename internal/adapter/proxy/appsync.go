@@ -323,10 +323,15 @@ func (in *syncInjector) extra(line []byte) [][]byte {
 					in.aliveFull = true
 				}
 			}
-			if in.marker == nil || in.lookups >= maxLookups {
+			// A favorite must not lose its cleanup protection simply because
+			// earlier ordinary assets used up the stream's lookup budget.
+			protectFavorite := d.IsFavorite != nil && *d.IsFavorite
+			if in.marker == nil || (in.lookups >= maxLookups && !protectFavorite) {
 				return nil
 			}
-			in.lookups++
+			if in.lookups < maxLookups {
+				in.lookups++
+			}
 		}
 		if in.marker == nil {
 			return nil

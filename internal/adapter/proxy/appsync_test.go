@@ -584,3 +584,20 @@ func TestOriginalAliasCleanupMetadata(t *testing.T) {
 		t.Fatalf("unknown favorite must be protected: %+v", lines)
 	}
 }
+
+func TestFavoriteProtectionAfterOrdinaryLookupBudget(t *testing.T) {
+	in := &syncInjector{
+		assetType: "AssetV2",
+		ownerID:   func() (string, error) { return owner, nil },
+		lookups:   maxLookups,
+		marker: func(string) *entity.Marker {
+			return &entity.Marker{V: 1, SHA1: abcHex, Size: 29293}
+		},
+	}
+	real := line("AssetV2", map[string]any{"id": realAsset, "ownerId": owner, "isFavorite": true}, "AssetV2|u1")
+	lines, _ := runWith(t, in, real)
+	var asset map[string]any
+	if len(lines) != 2 || json.Unmarshal(lines[1].Data, &asset) != nil || asset["isFavorite"] != true {
+		t.Fatalf("favorite was not protected after ordinary lookup budget: %+v", lines)
+	}
+}
