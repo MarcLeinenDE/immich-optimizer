@@ -212,3 +212,59 @@ func TestRetirementTerminalCandidate(t *testing.T) {
 		t.Fatal("chained successor", got)
 	}
 }
+
+func TestRetirementVerifiedRecovery(t *testing.T) {
+	final := rpEntry("finalized")
+	final.OriginalSHA1, final.ConvertedSHA1 = "", ""
+	for _, event := range []string{"verified", "replaced"} {
+		idx := rpIndex(t, rpEntry(event), final)
+		if got := idx.decide(rpOwner, rpOld, rpRead(rpSnapshots())); got != retirementConfirmed {
+			t.Fatalf("%s then finalized: %v", event, got)
+		}
+	}
+	final.Detail = "needs review"
+	idx := rpIndex(t, rpEntry("verified"), final)
+	if got := idx.decide(rpOwner, rpOld, rpRead(rpSnapshots())); got != retirementUnresolved {
+		t.Fatal("review finalization must not prove retirement", got)
+	}
+}
+
+func TestRetirementCompletedChain(t *testing.T) {
+	const last = "f5672ab571a3ea3c0175cece91a5653bed744f7e"
+	chain := rpEntry("replaced")
+	chain.Asset, chain.NewAsset, chain.ConvertedSHA1 = rpNew, rpNext, last
+	idx := rpIndex(t, rpEntry("replaced"), chain)
+	s := rpSnapshots()
+	intermediate := s[rpNew]
+	intermediate.trashed = true
+	s[rpNew] = intermediate
+	s[rpNext] = retirementAssetSnapshot{
+		exists: true, owner: rpOwner, checksum: last,
+		marker: &entity.Marker{
+			V: entity.MarkerVersion, Source: "library", Replaces: rpNew,
+			SHA1: rpOriginal, OutputSHA1: last,
+			Earlier: []entity.MarkerStep{{SHA1: rpConverted}},
+		},
+	}
+	for _, old := range []string{rpOld, rpNew} {
+		if got := idx.decide(rpOwner, old, rpRead(s)); got != retirementConfirmed {
+			t.Fatalf("completed chain from %s: %v", old, got)
+		}
+	}
+	s[rpNext].marker.Earlier[0].SHA1 = rpOriginal
+	if got := idx.decide(rpOwner, rpOld, rpRead(s)); got != retirementUnresolved {
+		t.Fatal("wrong version history accepted", got)
+	}
+	s[rpNext].marker.Earlier[0].SHA1 = rpConverted
+	intermediate.trashed = false
+	s[rpNew] = intermediate
+	if got := idx.decide(rpOwner, rpOld, rpRead(s)); got != retirementUnresolved {
+		t.Fatal("active intermediate must not be retired", got)
+	}
+	intermediate.trashed = true
+	s[rpNew] = intermediate
+	chain.Event = "verified"
+	if got := rpIndex(t, rpEntry("replaced"), chain).decide(rpOwner, rpOld, rpRead(s)); got != retirementUnresolved {
+		t.Fatal("unfinished chain accepted", got)
+	}
+}

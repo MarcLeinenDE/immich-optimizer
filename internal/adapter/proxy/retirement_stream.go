@@ -1,7 +1,7 @@
 package proxy
 
-// EXPERIMENT: opt-in, single completed library replacement only.
-// Not a production-safe classifier for restored/retrashed or chained assets.
+// EXPERIMENT: opt-in, verified completed library replacements only.
+// Terminal chains and restore/retrash intent remain restricted.
 import (
 	"context"
 	"encoding/base64"

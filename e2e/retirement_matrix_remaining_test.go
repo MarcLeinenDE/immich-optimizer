@@ -208,8 +208,7 @@ func TestMobileSyncMatrixRemaining(t *testing.T) {
 			if before["AssetV2"] != after["AssetV2"] || len(device.candidates) != 0 {
 				t.Fatal("incomplete modeled sync advanced asset checkpoint or selected deletion")
 			}
-			t.Log("GAP M19: second conversion completed on server but experimental mobile sync cannot complete")
-			return
+			t.Fatalf("M19: second conversion completed on server but experimental mobile sync cannot complete: %v", err)
 		}
 		if len(device.candidates) != 0 || len(device.matches(original.Checksum, false)) != 1 {
 			t.Fatal("second conversion lost active backup or selected local deletion")
@@ -267,8 +266,7 @@ func TestMobileSyncMatrixRemaining(t *testing.T) {
 			"IO_PROXY_CONVERT_UPLOADS": "false",
 		}, true, recovery+":/undone")
 		if err := device.sync(t, proxy); err != nil {
-			t.Log("GAP M18: verified replacement recovered on server but experimental mobile sync cannot complete")
-			return
+			t.Fatalf("M18: verified replacement recovered on server but experimental mobile sync cannot complete: %v", err)
 		}
 		if len(device.candidates) != 0 || len(device.matches(original.Checksum, false)) != 1 {
 			t.Fatal("recovered replacement lost backup or selected local deletion")
