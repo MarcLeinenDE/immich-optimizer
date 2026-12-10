@@ -1,0 +1,242 @@
+//go:build e2e
+
+package e2e
+
+import (
+	"net/http"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+)
+
+// These are baseline acceptance tests of the current experimental proxy,
+// not changes to production code. Only synthetic/sample media on the
+// disposable CI emulator may be edited or deleted.
+func matrixPhotoPath(t *testing.T, p phone, name string) string {
+	t.Helper()
+	path := strings.TrimSpace(p.shell("find /sdcard/DCIM -type f -name " + name))
+	if !strings.HasPrefix(path, "/sdcard/DCIM/io") || strings.ContainsAny(path, "\n\r ;'") {
+		t.Fatal("expected exactly one isolated emulator fixture path")
+	}
+	return path
+}
+
+func matrixPresent(p phone, path string) bool {
+	return strings.TrimSpace(p.shell("test -f " + path + " && echo present || echo absent")) == "present"
+}
+
+func matrixOverwrite(t *testing.T, p phone, path string) {
+	t.Helper()
+	p.adb("push", filepath.Join(mediaDir, "plain.jpg"), path)
+	p.shell("touch " + path)
+	p.shell("am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d file://" + path)
+}
+
+// Immich v3.4.2 uses StoreKey.manageLocalMediaAndroid (137) and
+// MediaStore.canManageMedia. Set only that opt-in in the stopped app's
+// disposable database; the actual native app and media operations are
+// unmodified. The own-trash/restore positive control must prove permission.
+func matrixEnableRemoteDeletion(t *testing.T, p phone) {
+	t.Helper()
+	p.shell("am force-stop " + immichApp)
+	p.shell("sqlite3 " + appDB + " 'insert into store_entity(id,int_value) values(137,1) on conflict(id) do update set int_value=1'")
+	p.shell("cmd appops set " + immichApp + " MANAGE_MEDIA allow")
+	if p.queryInt("select int_value from store_entity where id=137") != 1 {
+		t.Fatal("remote-deletion opt-in not configured in emulator")
+	}
+	p.restart()
+}
+
+func matrixRemoteRow(p phone, id, state string) int {
+	return p.queryInt("select count(*) from remote_asset_entity where id='" + id + "' and deleted_at " + state)
+}
+
+func TestAndroidSyncMatrix(t *testing.T) {
+	if androidSerial == "" || adbPath == "" {
+		t.Skip("needs the native Android emulator")
+	}
+	t.Run("overwrite same photo during proxy outage and back up edited version", func(t *testing.T) {
+		u := newUser(t)
+		port := freePort(t)
+		name, proxy := startOptimizerOn(t, map[string]string{
+			"IO_MODE": "proxy", "IO_EXPERIMENTAL_RETIREMENT_SYNC": "true",
+		}, true, port, sharedDir(t)+":/undone")
+		p := setUpPhone(t, proxy, u, []string{"photo.jpg"})
+		oldSum := sha1Base64(t, filepath.Join(mediaDir, "photo.jpg"))
+		newSum := sha1Base64(t, filepath.Join(mediaDir, "plain.jpg"))
+		eventually(t, 3*time.Minute, "original backed up", func() bool {
+			return p.queryInt(sqlNotBackedUp) == 0 && p.queryInt(sqlHidden) == 1 &&
+				p.queryInt("select count(*) from local_asset_entity where checksum='"+oldSum+"'") == 1
+		})
+		old := u.assetOf(t, "photo.jpg")
+		path := matrixPhotoPath(t, p, "photo.jpg")
+		localID := p.queryInt("select cast(id as integer) from local_asset_entity where name='photo.jpg'")
+		if localID <= 0 {
+			t.Fatal("could not establish original MediaStore ID")
+		}
+
+		// Stop only the proxy, not the isolated Immich server. This is a
+		// deterministic endpoint outage, not a physical radio handover.
+		p.shell("am force-stop " + immichApp)
+		if err := exec.Command("docker", "stop", "-t", "10", name).Run(); err != nil {
+			t.Fatal(err)
+		}
+		matrixOverwrite(t, p, path)
+		p.launch()
+		time.Sleep(15 * time.Second)
+		if !matrixPresent(p, path) || len(u.live(t)) != 1 {
+			t.Fatal("edited fixture lost or unexpectedly backed up during outage")
+		}
+		if err := exec.Command("docker", "start", name).Run(); err != nil {
+			t.Fatal(err)
+		}
+		if got := waitOptimizerProxy(t, name); got != proxy {
+			t.Fatal("fixed-port proxy did not recover at the original endpoint")
+		}
+		p.restart()
+		eventuallyRestarting(t, p, 4*time.Minute, "changed bytes backed up with new checksum", func() bool {
+			return p.queryInt("select count(*) from local_asset_entity where name='photo.jpg' and checksum='"+newSum+"'") == 1 &&
+				p.queryInt(sqlNotBackedUp) == 0 && p.queryInt(sqlHidden) == 2 && len(u.live(t)) == 2
+		})
+		if got := p.queryInt("select cast(id as integer) from local_asset_entity where name='photo.jpg'"); got != localID {
+			t.Fatalf("fixture was not an in-place edit: local ID %d became %d", localID, got)
+		}
+		next := u.assetOf(t, "plain.jpg")
+		if next == old {
+			t.Fatal("edited bytes did not acquire their own real asset")
+		}
+		eventually(t, time.Minute, "edited and earlier asset stacked", func() bool {
+			a, b := u.asset(t, old), u.asset(t, next)
+			return a.Stack != nil && b.Stack != nil && a.Stack.ID == b.Stack.ID
+		})
+		p.restart()
+		time.Sleep(15 * time.Second)
+		if len(u.live(t)) != 2 || p.queryInt(sqlNotBackedUp) != 0 {
+			t.Fatal("repeat sync lost or duplicated a version")
+		}
+		matrixEnableRemoteDeletion(t, p)
+		retirementDelete(t, u, old, false)
+		eventuallyRestarting(t, p, 2*time.Minute, "old server version in trash", func() bool {
+			return matrixRemoteRow(p, old, "is not null") == 1
+		})
+		if !matrixPresent(p, path) || p.queryInt("select count(*) from local_asset_entity where checksum='"+newSum+"'") != 1 {
+			t.Fatal("deletion of old version removed the newer local edit")
+		}
+		// External deletion on the device is not a request to delete the
+		// remote backup. Check after the app sees the local row disappear.
+		p.shell("content delete --uri content://media/external/images/media/" + strconv.Itoa(localID))
+		eventuallyRestarting(t, p, 2*time.Minute, "external local deletion discovered", func() bool {
+			return p.queryInt("select count(*) from local_asset_entity where name='photo.jpg'") == 0
+		})
+		if u.asset(t, next).IsTrashed {
+			t.Fatal("external local deletion removed the server backup")
+		}
+		t.Log("M09/M10/M11: in-place edit, outage recovery, version stack, old version deletion and local-only deletion verified")
+	})
+
+	t.Run("native opt-in protects technical replacement but follows intentional deletion", func(t *testing.T) {
+		u := newUser(t)
+		old := u.add(t, "photo.jpg", nil)
+		control := u.add(t, "plain.jpg", nil)
+		dir := sharedDir(t)
+		_, proxy := startOptimizer(t, map[string]string{
+			"IO_MODE": "proxy", "IO_EXPERIMENTAL_RETIREMENT_SYNC": "true",
+			"IO_PROXY_CONVERT_UPLOADS": "false",
+		}, true, dir+":/undone")
+		p := setUpPhone(t, proxy, u, []string{"photo.jpg", "plain.jpg"})
+		eventuallyRestarting(t, p, 3*time.Minute, "two original backups matched", func() bool {
+			return p.queryInt(sqlRemote) == 2 && p.queryInt(sqlNotBackedUp) == 0 &&
+				p.queryInt("select count(*) from local_asset_entity") == 2
+		})
+		originalPath := matrixPhotoPath(t, p, "photo.jpg")
+		controlPath := matrixPhotoPath(t, p, "plain.jpg")
+		matrixEnableRemoteDeletion(t, p)
+		// A genuine own-trash is a positive control for actual permission,
+		// not merely an assertion about a synthetic DB setting.
+		retirementDelete(t, u, control.ID, false)
+		eventuallyRestarting(t, p, 2*time.Minute, "native control file moved to trash", func() bool {
+			return matrixRemoteRow(p, control.ID, "is not null") == 1 && !matrixPresent(p, controlPath)
+		})
+		retirementRestore(t, u, control.ID)
+		eventuallyRestarting(t, p, 2*time.Minute, "native control file restored", func() bool {
+			return matrixRemoteRow(p, control.ID, "is null") == 1 && matrixPresent(p, controlPath)
+		})
+		if !matrixPresent(p, originalPath) {
+			t.Fatal("unrelated control deletion affected original")
+		}
+
+		// Only the target photo is converted. Use the same durable journal
+		// for the one-shot library process and the opt-in proxy.
+		p.shell("am force-stop " + immichApp)
+		u.tag(t, tagConvert, old.ID)
+		eventually(t, time.Minute, "target tagged", func() bool { return contains(u.tags(t, old.ID), tagConvert) })
+		code, _, log := runLibrary(t, u, dir, map[string]string{"E2E_TAGS": "own"})
+		next := replacedBy(log, old.ID)
+		if code != 0 || next == "" {
+			t.Fatal("library conversion did not complete")
+		}
+		p.restart()
+		eventuallyRestarting(t, p, 3*time.Minute, "technical trash and active alias delivered", func() bool {
+			return matrixRemoteRow(p, old.ID, "is not null") == 1 && matrixRemoteRow(p, next, "is null") == 1 &&
+				p.queryInt(sqlHidden+" and deleted_at is null") == 1
+		})
+		if !matrixPresent(p, originalPath) || !matrixPresent(p, controlPath) {
+			t.Fatal("technical retirement deleted local media")
+		}
+		retirementDelete(t, u, old.ID, true)
+		eventuallyRestarting(t, p, 2*time.Minute, "retired old row removed", func() bool {
+			return p.queryInt("select count(*) from remote_asset_entity where id='"+old.ID+"'") == 0
+		})
+		if !matrixPresent(p, originalPath) {
+			t.Fatal("technical purge deleted local original")
+		}
+		retirementDelete(t, u, next, false)
+		eventuallyRestarting(t, p, 2*time.Minute, "intentional successor trash removes local file from active gallery", func() bool {
+			return matrixRemoteRow(p, next, "is not null") == 1 && !matrixPresent(p, originalPath)
+		})
+		if !matrixPresent(p, controlPath) {
+			t.Fatal("intentional deletion affected unrelated photo")
+		}
+		retirementRestore(t, u, next)
+		eventuallyRestarting(t, p, 2*time.Minute, "intentional successor restore restores local file", func() bool {
+			return matrixRemoteRow(p, next, "is null") == 1 && matrixPresent(p, originalPath)
+		})
+		t.Log("M05/M06/M07: native permission, technical retirement protection and intentional trash/restore verified")
+	})
+
+	t.Run("offline edit is not deleted by stale server version", func(t *testing.T) {
+		u := newUser(t)
+		_, proxy := startOptimizer(t, map[string]string{
+			"IO_MODE": "proxy", "IO_EXPERIMENTAL_RETIREMENT_SYNC": "true",
+		}, true, sharedDir(t)+":/undone")
+		p := setUpPhone(t, proxy, u, []string{"photo.jpg"})
+		eventually(t, 3*time.Minute, "old version backed up", func() bool {
+			return p.queryInt(sqlNotBackedUp) == 0 && p.queryInt(sqlHidden) == 1
+		})
+		old := u.assetOf(t, "photo.jpg")
+		path := matrixPhotoPath(t, p, "photo.jpg")
+		matrixEnableRemoteDeletion(t, p)
+		p.shell("am force-stop " + immichApp)
+		matrixOverwrite(t, p, path)
+		retirementDelete(t, u, old, false)
+		p.restart()
+		eventuallyRestarting(t, p, 2*time.Minute, "remote trash received after local edit", func() bool {
+			return matrixRemoteRow(p, old, "is not null") == 1
+		})
+		if !matrixPresent(p, path) {
+			t.Fatal("offline edited file was removed by stale remote deletion")
+		}
+		newSum := sha1Base64(t, filepath.Join(mediaDir, "plain.jpg"))
+		eventuallyRestarting(t, p, 3*time.Minute, "edited version becomes independently backed up", func() bool {
+			return p.queryInt("select count(*) from local_asset_entity where checksum='"+newSum+"'") == 1 &&
+				p.queryInt(sqlNotBackedUp) == 0 && p.queryInt(sqlHidden+" and deleted_at is null") == 1
+		})
+		if got := call(t, u.key, http.MethodGet, "/assets/"+old, nil, nil); got != http.StatusOK {
+			t.Fatal("old server asset was not retained in its trash")
+		}
+		t.Log("M12: offline changed file survived stale server trash and reached backup")
+	})
+}
