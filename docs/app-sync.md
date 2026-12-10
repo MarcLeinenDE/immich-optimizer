@@ -49,6 +49,8 @@ In the address of a request, a hidden id is replaced by the real one in the same
 
 ## What can go wrong
 
+- **Android remote deletion sync is experimental.** Keep "Sync remote deletions" disabled, including when using the retirement-sync experiment. The official v3.4.2 app can move an edited but not yet reindexed local file to device trash when the old server version is trashed, with or without the optimizer. The proxy cannot verify bytes that have not been reported by the phone. See [Library mode](library.md#before-you-start). The known limitation is retained as an explicit opt-in diagnostic (`E2E_M12_REPRODUCE=1`), not a repeatedly failing ordinary CI case.
+
 - **Immich changes the format** of the sync or of the live messages. The proxy passes on unchanged whatever it does not recognise, so the app would stop receiving hidden entries and go back to uploading. Nothing in Immich is affected.
 - **The app reaches Immich some other way** for part of its traffic. A sync that does not go through the proxy carries no hidden entries.
 - **The phone stops going through the proxy.** Hidden entries stay on it until the app syncs from scratch: log out and in again.

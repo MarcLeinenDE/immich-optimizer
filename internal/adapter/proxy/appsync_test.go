@@ -313,7 +313,7 @@ func TestAppSyncThroughTheProxy(t *testing.T) {
 			acks = append(acks, body.Acks)
 			w.WriteHeader(http.StatusNoContent)
 		case "/api/assets/" + realAsset:
-			_, _ = io.WriteString(w, `{"id":"`+realAsset+`","isTrashed":false}`)
+			_, _ = io.WriteString(w, `{"id":"`+realAsset+`","isTrashed":false,"isFavorite":false}`)
 		default:
 			_, _ = io.WriteString(w, "thumb")
 		}
@@ -346,7 +346,10 @@ func TestAppSyncThroughTheProxy(t *testing.T) {
 		t.Fatalf("sync through the proxy: %d %q", status, out)
 	}
 	// A second sync does not ask Immich for the user again.
-	do(on.URL, http.MethodPost, syncStreamPath, `{"types":["AssetsV2","AssetMetadataV1"]}`)
+	status, out = do(on.URL, http.MethodPost, syncStreamPath, `{"types":["AssetsV2","AssetExifsV1","AssetMetadataV1"]}`)
+	if status != 200 || strings.Count(out, "\n") != 3 || !strings.Contains(out, `"isFavorite":false`) || !strings.Contains(out, `"fileSizeInByte":3`) {
+		t.Fatalf("marker-only cleanup metadata through proxy: %d %q", status, out)
+	}
 	if meCalls != 1 {
 		t.Errorf("asked for the user %d times, want 1", meCalls)
 	}
@@ -542,5 +545,42 @@ func TestMarkerAloneAsksWhetherTheAssetIsInTheTrash(t *testing.T) {
 	lines, _ = runWith(t, in, alive+mark)
 	if got := hiddenLines(t, lines); asked != 0 || len(got) != 1 || got[0] != "" {
 		t.Errorf("asked %d times, hidden entries %v", asked, got)
+	}
+}
+
+func TestOriginalAliasCleanupMetadata(t *testing.T) {
+	for _, favorite := range []bool{false, true} {
+		for _, typ := range []string{"AssetV1", "AssetV2"} {
+			in := &syncInjector{
+				assetType:   typ,
+				includeExif: true,
+				ownerID:     func() (string, error) { return owner, nil },
+				marker: func(string) *entity.Marker {
+					return &entity.Marker{V: 1, SHA1: abcHex, Size: 29293}
+				},
+			}
+			real := line(typ, map[string]any{"id": realAsset, "ownerId": owner, "isFavorite": favorite}, typ+"|u1")
+			lines, _ := runWith(t, in, real)
+			if len(lines) != 3 || lines[2].Type != "AssetExifV1" || !strings.HasPrefix(lines[2].Ack, hiddenAckPrefix) {
+				t.Fatalf("unexpected cleanup metadata stream: %+v", lines)
+			}
+			var asset, exif map[string]any
+			if err := json.Unmarshal(lines[1].Data, &asset); err != nil {
+				t.Fatal(err)
+			}
+			if err := json.Unmarshal(lines[2].Data, &exif); err != nil {
+				t.Fatal(err)
+			}
+			if asset["isFavorite"] != favorite || exif["assetId"] != hiddenID(realAsset) || exif["fileSizeInByte"] != float64(29293) {
+				t.Fatalf("alias cleanup metadata: asset=%v exif=%v", asset, exif)
+			}
+		}
+	}
+	// A marker-only update must not turn an unknown favorite into an
+	// unprotected cleanup candidate.
+	lines, _ := run(t, "AssetV2", marker(realAsset, map[string]any{"sha1": abcHex}))
+	var asset map[string]any
+	if len(lines) != 2 || json.Unmarshal(lines[1].Data, &asset) != nil || asset["isFavorite"] != true {
+		t.Fatalf("unknown favorite must be protected: %+v", lines)
 	}
 }

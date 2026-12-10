@@ -35,7 +35,7 @@ func matrixCleanupNode(t *testing.T, p phone, class, prefix string, scroll int) 
 				seen = append(seen, label+" "+n.Text)
 			}
 			if (class == "" || strings.HasSuffix(n.Class, "."+class)) &&
-				(strings.HasPrefix(label, prefix) || strings.HasPrefix(n.Text, prefix)) {
+				(strings.HasPrefix(label, prefix) || strings.HasPrefix(n.Text, prefix) || strings.HasPrefix(label, "Scan / "+prefix)) {
 				return n
 			}
 		}
@@ -97,8 +97,10 @@ func TestAndroidFreeUpSpaceMatrix(t *testing.T) {
 	retirementDelete(t, u, trashed, false)
 	eventuallyRestarting(t, p, 2*time.Minute, "favorite and trash state synchronized", func() bool {
 		return p.queryInt("select count(*) from remote_asset_entity where id='"+favorite+"' and is_favorite=1") == 1 &&
+			p.queryInt(sqlHidden+" and checksum='"+sha1Base64(t, filepath.Join(mediaDir, "plain.jpg"))+"' and is_favorite=1") == 1 &&
 			matrixRemoteRow(p, trashed, "is not null") == 1 &&
-			p.queryInt(sqlHidden+" and deleted_at is not null") == 1
+			p.queryInt(sqlHidden+" and deleted_at is not null") == 1 &&
+			p.queryInt("select e.file_size from remote_exif_entity e join remote_asset_entity a on a.id=e.asset_id where a.library_id='"+hiddenLibrary+"' and a.checksum='"+sha1Base64(t, filepath.Join(mediaDir, "photo.jpg"))+"'") == int(localBytes)
 	})
 	// Allow the real MediaStore operation, without opting into automatic
 	// remote deletion. The trashed-server fixture must still exist locally.

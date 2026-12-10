@@ -48,7 +48,7 @@ func uploadReady(name, assetID string) []byte {
 		"asset": map[string]any{"id": assetID, "ownerId": owner, "originalFileName": "photo.jxl", "checksum": "Y29udmVydGVk",
 			"thumbhash": "dGh1bWI=", "visibility": "timeline", "libraryId": nil, "type": "IMAGE", "isFavorite": true,
 			"fileCreatedAt": "2024-05-06T07:08:09.000Z", "somethingNew": 7},
-		"exif": map[string]any{"assetId": assetID, "make": "Camera"},
+		"exif": map[string]any{"assetId": assetID, "make": "Camera", "fileSizeInByte": 2},
 	}})
 	return append([]byte("42"), b...)
 }
@@ -187,13 +187,13 @@ func TestWebsocketThroughTheProxy(t *testing.T) {
 	_ = json.Unmarshal(msg[1], &data)
 	a := data.Asset
 	if a["id"] != hiddenID(realAsset) || a["checksum"] != abcBase64 || a["visibility"] != "hidden" || a["libraryId"] != hiddenLibraryID ||
-		a["ownerId"] != owner || a["thumbhash"] != nil || a["isFavorite"] != false || a["originalFileName"] != hiddenFileName {
+		a["ownerId"] != owner || a["thumbhash"] != nil || a["isFavorite"] != true || a["originalFileName"] != hiddenFileName {
 		t.Errorf("hidden asset = %v", a)
 	}
 	if a["somethingNew"] != float64(7) {
 		t.Errorf("a field this version does not know was dropped: %v", a)
 	}
-	if data.Exif["assetId"] != hiddenID(realAsset) || data.Exif["make"] != "Camera" {
+	if data.Exif["assetId"] != hiddenID(realAsset) || data.Exif["make"] != "Camera" || data.Exif["fileSizeInByte"] != float64(3) {
 		t.Errorf("hidden exif = %v", data.Exif)
 	}
 
