@@ -4,7 +4,6 @@ package e2e
 
 import (
 	"fmt"
-	"net/http"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -291,7 +290,7 @@ func matrixOfflineEditAuthority(t *testing.T, optimized bool) {
 	p.shell("am force-stop " + immichApp)
 	matrixOverwrite(t, p, path)
 	currentHash := func() string {
-		fields := strings.Fields(p.shell("sha1sum "+path+" 2>/dev/null || true"))
+		fields := strings.Fields(p.shell("sha1sum " + path + " 2>/dev/null || true"))
 		if len(fields) == 0 {
 			return ""
 		}
