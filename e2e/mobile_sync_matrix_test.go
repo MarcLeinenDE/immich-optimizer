@@ -3,10 +3,10 @@
 package e2e
 
 import (
+	"fmt"
 	"net/http"
 	"os/exec"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -25,7 +25,7 @@ func matrixPhotoPath(t *testing.T, p phone, name string) string {
 }
 
 func matrixPresent(p phone, path string) bool {
-	return strings.TrimSpace(p.shell("test -f " + path + " && echo present || echo absent")) == "present"
+	return strings.TrimSpace(p.shell("test -f "+path+" && echo present || echo absent")) == "present"
 }
 
 func matrixOverwrite(t *testing.T, p phone, path string) {
@@ -125,16 +125,28 @@ func TestAndroidSyncMatrix(t *testing.T) {
 		if !matrixPresent(p, path) || p.queryInt("select count(*) from local_asset_entity where checksum='"+newSum+"'") != 1 {
 			t.Fatal("deletion of old version removed the newer local edit")
 		}
-		// External deletion on the device is not a request to delete the
-		// remote backup. Check after the app sees the local row disappear.
-		p.shell("content delete --uri content://media/external/images/media/" + strconv.Itoa(localID))
+		t.Log("M09/M10: in-place edit, outage recovery, version stack and older version deletion verified")
+		// Model a different app deleting the file: remove exactly the
+		// validated fixture path, then ask MediaStore to scan it. The
+		// previous content-delete command alone did not establish that
+		// the file was actually deleted.
+		p.shell("am force-stop " + immichApp)
+		p.shell("rm -- " + path)
+		if matrixPresent(p, path) {
+			t.Fatal("fixture setup: external file removal did not occur")
+		}
+		p.shell("am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d file://" + path)
+		// Explicitly remove the stale index row if still present, now
+		// that file absence has been independently established.
+		p.shell(fmt.Sprintf("content delete --uri content://media/external/images/media/%d", localID))
+		p.restart()
 		eventuallyRestarting(t, p, 2*time.Minute, "external local deletion discovered", func() bool {
 			return p.queryInt("select count(*) from local_asset_entity where name='photo.jpg'") == 0
 		})
-		if u.asset(t, next).IsTrashed {
+		if matrixPresent(p, path) || u.asset(t, next).IsTrashed {
 			t.Fatal("external local deletion removed the server backup")
 		}
-		t.Log("M09/M10/M11: in-place edit, outage recovery, version stack, old version deletion and local-only deletion verified")
+		t.Log("M11: external local deletion observed, server backup retained")
 	})
 
 	t.Run("native opt-in protects technical replacement but follows intentional deletion", func(t *testing.T) {
