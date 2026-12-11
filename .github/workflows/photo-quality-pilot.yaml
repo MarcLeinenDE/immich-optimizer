@@ -1,0 +1,33 @@
+name: Photo quality pilot
+
+on:
+  push:
+    branches:
+      - research/profile-quality-pilot
+
+permissions:
+  contents: read
+
+concurrency:
+  group: photo-quality-pilot
+  cancel-in-progress: false
+
+jobs:
+  photo-pilot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Build existing optimizer image
+        run: scripts/build-image.sh immich-optimizer:photo-pilot
+      - name: Synthetic JPEG XL measurement
+        run: |
+          docker run --rm --network none --cpus 4 --memory 8g \
+            -v "$PWD/scripts/profile-photo-pilot.sh:/pilot.sh:ro" \
+            --entrypoint /bin/bash immich-optimizer:photo-pilot /pilot.sh
