@@ -47,5 +47,4 @@ jobs:
             -v "$RUNNER_TEMP/candidate.test:/candidate.test:ro" \
             -e IO_PILOT_FIXTURES=/fixtures \
             --entrypoint /candidate.test immich-optimizer:photo-pilot \
-            -test.run '^TestIntegrationCandidateEngine$/^(sdr-.*|hdr-passthrough)
- -test.v
+            -test.run '^TestIntegrationCandidateEngine$/^(sdr-.*|hdr-passthrough)$' -test.v
