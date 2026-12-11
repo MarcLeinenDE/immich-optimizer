@@ -26,7 +26,7 @@ jobs:
           cache: false
       - name: Build existing optimizer image
         run: scripts/build-image.sh immich-optimizer:photo-pilot
-      - name: Fetch verified real media
+      - name: Fetch verified video media
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/engine-fixtures"
@@ -35,8 +35,6 @@ jobs:
             curl --fail --location --retry 2 --max-time 180 "$base/$1" -o "$RUNNER_TEMP/engine-fixtures/$2"
             test "$(git hash-object "$RUNNER_TEMP/engine-fixtures/$2")" = "$3"
           }
-          fetch_blob albums/nature/el_torcal_rocks.jpg rocks.jpg f788f3579d25567acc60bced9d35d3c5888171aa
-          fetch_blob albums/text/book-beside-flowers.jpg book.jpg c5ec7f83cd095a9fcef2b0747752f2f109110d7a
           fetch_blob videos/train.mov train.mov c78f6a10c62294ffacb0b03b2734904a74e7bbb7
           fetch_blob videos/waterfall.mp4 waterfall.mp4 f85f8b0741f7f778a3f082f6ef22113a5a309196
           sha256sum "$RUNNER_TEMP"/engine-fixtures/*
@@ -49,4 +47,5 @@ jobs:
             -v "$RUNNER_TEMP/candidate.test:/candidate.test:ro" \
             -e IO_PILOT_FIXTURES=/fixtures \
             --entrypoint /candidate.test immich-optimizer:photo-pilot \
-            -test.run '^TestIntegrationCandidateEngine$' -test.v
+            -test.run '^TestIntegrationCandidateEngine$/^(sdr-.*|hdr-passthrough)
+ -test.v

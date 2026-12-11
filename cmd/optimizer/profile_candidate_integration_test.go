@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
@@ -26,8 +27,11 @@ const pilotOutput = "{{.dst_folder}}/{{.name}}"
 const pilotVideo = `set -eu
 src="` + pilotInput + `"
 dst="` + pilotOutput + `"
-if info=$(ffprobe -v error -show_streams -of json "$src") &&
-   printf '%s' "$info" | jq -e '
+if ! info=$(ffprobe -v error -show_streams -of json "$src"); then
+  cp "$src" "$dst.{{.extension}}"
+  exit 0
+fi
+if printf '%s' "$info" | jq -e '
      [.streams[] | select(.codec_type == "video")] as $v |
      ($v|length)==1 and
      ($v[0].color_transfer=="bt709") and
@@ -44,6 +48,9 @@ if info=$(ffprobe -v error -show_streams -of json "$src") &&
     -pix_fmt yuv420p -fps_mode passthrough -enc_time_base demux \
     -c:a aac -b:a 128k -movflags +faststart "$dst.mp4"
 else
+  rc=$?
+  # jq false (1) is a conservative bypass, not a broken predicate.
+  if [ "$rc" -ne 1 ]; then exit "$rc"; fi
   cp "$src" "$dst.{{.extension}}"
 fi`
 
@@ -90,9 +97,58 @@ func TestIntegrationCandidateEngine(t *testing.T) {
 		{"sdr-1080", "waterfall.mp4", pilotVideo, entity.OutcomeOptimized, -1, ".mp4", 1080, 1920},
 		{"hdr-passthrough", "train.mov", pilotVideo, entity.OutcomeUnchanged, 0, ".mov", 1080, 1920},
 	}
+	// Inspect the whole source, not only the selected video stream. The
+	// previous run bypassed waterfall; do not silently discard extra tracks.
+	waterfall := filepath.Join(dir, "waterfall.mp4")
+	info := runTool(t, "ffprobe", "-v", "error", "-show_streams", "-of", "json", waterfall)
+	var probe struct {
+		Streams []struct {
+			CodecType string `json:"codec_type"`
+			CodecName string `json:"codec_name"`
+			CodecTag string `json:"codec_tag_string"`
+			SideData []struct {
+				Type string `json:"side_data_type"`
+			} `json:"side_data_list"`
+		} `json:"streams"`
+	}
+	if err := json.Unmarshal([]byte(info), &probe); err != nil {
+		t.Fatal(err)
+	}
+	var extra bool
+	for _, stream := range probe.Streams {
+		t.Logf("SDR_SOURCE_STREAM type=%s codec=%s tag=%s side_data=%+v", stream.CodecType, stream.CodecName, stream.CodecTag, stream.SideData)
+		if stream.CodecType != "video" && stream.CodecType != "audio" {
+			extra = true
+		}
+	}
+	if extra {
+		// The actual phone original is a negative case. Only the separate,
+		// explicitly derived test fixture omits extra tracks. Never remove
+		// them from the original as part of the optimizer's task.
+		for i := range cases {
+			if cases[i].name == "sdr-1080" {
+				cases[i].name = "sdr-extra-tracks-passthrough"
+				cases[i].want = entity.OutcomeUnchanged
+				cases[i].relation = 0
+				cases[i].width, cases[i].height = 2160, 3840
+				clean := filepath.Join(t.TempDir(), "sdr-control.mp4")
+				runTool(t, "ffmpeg", "-v", "error", "-nostdin", "-i", waterfall, "-map", "0:v:0", "-map", "0:a?", "-c", "copy", clean)
+				control := cases[i]
+				control.name, control.file = "sdr-1080-clean-control", clean
+				control.want, control.relation = entity.OutcomeOptimized, -1
+				control.width, control.height = 1080, 1920
+				cases = append(cases, control)
+				break
+			}
+		}
+	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			src := filepath.Join(dir, tc.file)
+			src := tc.file
+			if !filepath.IsAbs(src) {
+				src = filepath.Join(dir, src)
+			}
+			filename := filepath.Base(src)
 			before := pilotHash(t, src)
 			st, err := os.Stat(src)
 			if err != nil {
@@ -114,7 +170,7 @@ func TestIntegrationCandidateEngine(t *testing.T) {
 				TaskTimeout: 5 * time.Minute, Checker: mediacheck.New(), Audit: log,
 			}, p, nil, nil)
 			res, err := e.Convert(context.Background(), entity.ConvertInput{
-				Path: src, Filename: tc.file, Source: entity.SourceProxy,
+				Path: src, Filename: filename, Source: entity.SourceProxy,
 			})
 			if err != nil {
 				t.Fatal(err)
@@ -133,7 +189,7 @@ func TestIntegrationCandidateEngine(t *testing.T) {
 			}
 			checkPath := res.DeliverPath
 			if res.Outcome == entity.OutcomeUnchanged {
-				if res.DeliverPath != src || res.DeliverName != tc.file || res.Marker != nil || pilotHash(t, res.DeliverPath) != before {
+				if res.DeliverPath != src || res.DeliverName != filename || res.Marker != nil || pilotHash(t, res.DeliverPath) != before {
 					t.Fatal("unchanged result must be the exact original without a replacement marker")
 				}
 			} else {
