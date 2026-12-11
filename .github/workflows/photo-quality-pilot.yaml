@@ -1,4 +1,4 @@
-name: Candidate watcher pilot
+name: Candidate metadata and playback pilot
 
 on:
   push:
@@ -40,7 +40,7 @@ jobs:
           fetch_blob videos/train.mov train.mov c78f6a10c62294ffacb0b03b2734904a74e7bbb7
           fetch_blob videos/waterfall.mp4 waterfall.mp4 f85f8b0741f7f778a3f082f6ef22113a5a309196
           sha256sum "$RUNNER_TEMP"/engine-fixtures/*
-      - name: Actual Immich watcher candidate test
+      - name: Actual Immich metadata and playback candidate test
         env:
           IO_PILOT_FIXTURES: ${{ runner.temp }}/engine-fixtures
-        run: scripts/e2e-test.sh immich-optimizer:photo-pilot -v -run '^TestCandidateProfileWatcher$'
+        run: scripts/e2e-test.sh immich-optimizer:photo-pilot -v -run '^TestCandidateProfileMetadataPlayback$'
