@@ -40,8 +40,17 @@ jobs:
           fetch_blob albums/text/book-beside-flowers.jpg book.jpg c5ec7f83cd095a9fcef2b0747752f2f109110d7a
           fetch_blob videos/train.mov train.mov c78f6a10c62294ffacb0b03b2734904a74e7bbb7
           fetch_blob videos/waterfall.mp4 waterfall.mp4 f85f8b0741f7f778a3f082f6ef22113a5a309196
-          curl --fail --location --retry 2 --max-time 180 'https://live.staticflickr.com/4113/35678154285_3b56dc2df4_o.jpg' -o "$RUNNER_TEMP/real-fixtures/rainy-landscape.jpg"
-          echo "2388cc1a769ced5d361ee0df9c64bd1ea7167328  $RUNNER_TEMP/real-fixtures/rainy-landscape.jpg" | sha1sum -c -
+          landscape="$RUNNER_TEMP/real-fixtures/rainy-landscape.jpg"
+          if curl --fail --location --retry 1 --max-time 180 \
+            --user-agent 'ImmichOptimizerMediaResearch/1.0 (https://github.com/MarcLeinenDE/immich-optimizer)' \
+            'https://upload.wikimedia.org/wikipedia/commons/a/ac/Rainy_Landscape_%2835678154285%29.jpg' -o "$landscape" &&
+            test "$(stat -c %s "$landscape")" = 9174835 &&
+            echo "2388cc1a769ced5d361ee0df9c64bd1ea7167328  $landscape" | sha1sum -c -; then
+            echo "24 MP landscape reference verified"
+          else
+            rm -f "$landscape"
+            echo "::warning::24 MP reference unavailable or mismatched; its measurements remain open"
+          fi
           sha256sum "$RUNNER_TEMP"/real-fixtures/*
       - name: Real-media JPEG XL and HEVC comparison
         run: |

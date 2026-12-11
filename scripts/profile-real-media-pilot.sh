@@ -144,7 +144,11 @@ video() {
     sha256sum "$out"
   done
 }
-photo rainy-landscape
+if [[ -f /fixtures/rainy-landscape.jpg ]]; then
+  photo rainy-landscape
+else
+  echo 'REAL_PHOTO_SKIP fixture=rainy-landscape reason=verified_reference_unavailable'
+fi
 photo rocks
 photo book
 video train train.mov
