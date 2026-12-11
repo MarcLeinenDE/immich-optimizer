@@ -1,4 +1,4 @@
-name: Photo quality pilot
+name: Real media quality pilot
 
 on:
   push:
@@ -15,7 +15,7 @@ concurrency:
 jobs:
   photo-pilot:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -26,8 +26,34 @@ jobs:
           cache: false
       - name: Build existing optimizer image
         run: scripts/build-image.sh immich-optimizer:photo-pilot
-      - name: Synthetic JPEG XL measurement
+      - name: Fetch and verify public test media
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/real-fixtures" "$RUNNER_TEMP/real-results"
+          chmod 777 "$RUNNER_TEMP/real-results"
+          base=https://raw.githubusercontent.com/immich-app/test-assets/2228520c31c6cbc8df69698e129e308b9fc59c96
+          fetch_blob() {
+            curl --fail --location --retry 2 --max-time 180 "$base/$1" -o "$RUNNER_TEMP/real-fixtures/$2"
+            test "$(git hash-object "$RUNNER_TEMP/real-fixtures/$2")" = "$3"
+          }
+          fetch_blob albums/nature/el_torcal_rocks.jpg rocks.jpg f788f3579d25567acc60bced9d35d3c5888171aa
+          fetch_blob albums/text/book-beside-flowers.jpg book.jpg c5ec7f83cd095a9fcef2b0747752f2f109110d7a
+          fetch_blob videos/train.mov train.mov c78f6a10c62294ffacb0b03b2734904a74e7bbb7
+          fetch_blob videos/waterfall.mp4 waterfall.mp4 f85f8b0741f7f778a3f082f6ef22113a5a309196
+          curl --fail --location --retry 2 --max-time 180 'https://live.staticflickr.com/4113/35678154285_3b56dc2df4_o.jpg' -o "$RUNNER_TEMP/real-fixtures/rainy-landscape.jpg"
+          echo "2388cc1a769ced5d361ee0df9c64bd1ea7167328  $RUNNER_TEMP/real-fixtures/rainy-landscape.jpg" | sha1sum -c -
+          sha256sum "$RUNNER_TEMP"/real-fixtures/*
+      - name: Real-media JPEG XL and HEVC comparison
         run: |
           docker run --rm --network none --cpus 4 --memory 8g \
-            -v "$PWD/scripts/profile-photo-pilot.sh:/pilot.sh:ro" \
+            -v "$RUNNER_TEMP/real-fixtures:/fixtures:ro" \
+            -v "$RUNNER_TEMP/real-results:/results" \
+            -v "$PWD/scripts/profile-real-media-pilot.sh:/pilot.sh:ro" \
             --entrypoint /bin/bash immich-optimizer:photo-pilot /pilot.sh
+      - name: Visual comparison samples
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: real-photo-comparison
+          path: ${{ runner.temp }}/real-results/
+          if-no-files-found: warn
