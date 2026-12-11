@@ -198,13 +198,57 @@ func TestAndroidSyncMatrix(t *testing.T) {
 		if !matrixPresent(p, originalPath) || !matrixPresent(p, controlPath) {
 			t.Fatal("technical retirement deleted local media")
 		}
+		// M08: an explicit restore/retrash of the redundant physical
+		// copy must not remove the phone's media while the verified
+		// replacement remains active. Check actual bytes and MediaStore,
+		// not just receipt of a rewritten sync event.
+		originalSum := old.Checksum
+		originalHex := fileSHA1(t, filepath.Join(mediaDir, "photo.jpg"))
+		originalID := p.queryInt("select cast(id as integer) from local_asset_entity where checksum='" + originalSum + "'")
+		if originalID <= 0 {
+			t.Fatal("M08: original MediaStore ID missing")
+		}
+		assertOriginal := func(stage string) {
+			t.Helper()
+			fields := strings.Fields(p.shell("sha1sum " + originalPath + " 2>/dev/null || true"))
+			media := strings.TrimSpace(p.shell(fmt.Sprintf("content query --uri content://media/external/images/media/%d --projection _id:is_trashed:_data 2>&1 || true", originalID)))
+			if len(fields) == 0 || fields[0] != originalHex || !strings.Contains(media, "is_trashed=0") || !matrixPresent(p, controlPath) {
+				t.Fatalf("M08 %s: original or control not preserved; media=%s, hash=%v", stage, media, fields)
+			}
+			t.Logf("M08 %s: original hash and active MediaStore ID preserved: %s", stage, media)
+		}
+		assertOriginal("initial retirement")
+		retirementRestore(t, u, old.ID)
+		eventuallyRestarting(t, p, 2*time.Minute, "restored old copy and replacement active", func() bool {
+			return matrixRemoteRow(p, old.ID, "is null") == 1 && matrixRemoteRow(p, next, "is null") == 1 &&
+				p.queryInt(sqlHidden+" and deleted_at is null and checksum='"+originalSum+"'") == 1
+		})
+		assertOriginal("restore")
+		retirementDelete(t, u, old.ID, false)
+		eventuallyRestarting(t, p, 2*time.Minute, "redundant old copy retrash delivered", func() bool {
+			return matrixRemoteRow(p, old.ID, "is not null") == 1 && matrixRemoteRow(p, next, "is null") == 1 &&
+				p.queryInt(sqlHidden+" and deleted_at is null and checksum='"+originalSum+"'") == 1
+		})
+		assertOriginal("retrash")
+		// Native local trash reconciliation also runs independently of the
+		// remote stream. Exercise one ordinary app restart with the old
+		// row still trashed, rather than purging it immediately.
+		p.restart()
+		for i := 0; i < 10; i++ {
+			assertOriginal("restart with redundant copy in trash")
+			time.Sleep(time.Second)
+		}
 		retirementDelete(t, u, old.ID, true)
 		eventuallyRestarting(t, p, 2*time.Minute, "retired old row removed", func() bool {
-			return p.queryInt("select count(*) from remote_asset_entity where id='"+old.ID+"'") == 0
+			return p.queryInt("select count(*) from remote_asset_entity where id='"+old.ID+"'") == 0 &&
+				matrixRemoteRow(p, next, "is null") == 1 &&
+				p.queryInt(sqlHidden+" and deleted_at is null and checksum='"+originalSum+"'") == 1
 		})
-		if !matrixPresent(p, originalPath) {
-			t.Fatal("technical purge deleted local original")
+		assertOriginal("purge of redundant copy")
+		if u.asset(t, next).IsTrashed || p.queryInt(sqlNotBackedUp) != 0 {
+			t.Fatal("M08: active logical backup not preserved")
 		}
+		t.Log("M08: redundant restored copy deleted without removing local original; active backup retained")
 		matrixRestorePurge(t, p, u, next, old.Checksum, originalPath, control.ID, controlPath, true)
 	})
 

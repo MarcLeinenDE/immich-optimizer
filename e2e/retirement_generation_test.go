@@ -181,5 +181,22 @@ func TestRetirementSyncRestoreGeneration(t *testing.T) {
 			t.Fatal("repeat sync changed the protected backup")
 		}
 	}
-	t.Log("known gap G2: permanent delete after restore/retrash is still classified as retirement; active replacement retained")
+	t.Log("G2 evidence: redundant old copy removed; active replacement retained")
+
+	// Distinguish the old physical copy from deletion of the logical
+	// backup itself. This is a proposed policy check, not proof of the
+	// native phone's independent local trash reconciliation.
+	for _, device := range []*retirementClient{online, offline} {
+		device.candidates = nil
+		device.rewrites = nil
+	}
+	retirementDelete(t, u, next, false)
+	for _, device := range []*retirementClient{online, offline} {
+		if !device.wait(t, proxy, func() bool { return device.trashed(next) && device.trashed(active[0]) }) ||
+			!slices.Contains(device.candidates, retirementEvent{"trash", active[0]}) ||
+			len(device.matches(sum, false)) != 0 {
+			t.Fatal("deletion of the logical backup did not retain native own-trash semantics")
+		}
+	}
+	t.Log("M08: logical replacement trash remains an own-trash event for both modeled devices")
 }
