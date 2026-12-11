@@ -1,4 +1,4 @@
-name: Candidate metadata and playback pilot
+name: Candidate special media pilot
 
 on:
   push:
@@ -26,21 +26,5 @@ jobs:
           cache: false
       - name: Build existing optimizer image
         run: scripts/build-image.sh immich-optimizer:photo-pilot
-      - name: Fetch verified real media
-        run: |
-          set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/engine-fixtures"
-          base=https://raw.githubusercontent.com/immich-app/test-assets/2228520c31c6cbc8df69698e129e308b9fc59c96
-          fetch_blob() {
-            curl --fail --location --retry 2 --max-time 180 "$base/$1" -o "$RUNNER_TEMP/engine-fixtures/$2"
-            test "$(git hash-object "$RUNNER_TEMP/engine-fixtures/$2")" = "$3"
-          }
-          fetch_blob albums/nature/el_torcal_rocks.jpg rocks.jpg f788f3579d25567acc60bced9d35d3c5888171aa
-          fetch_blob albums/text/book-beside-flowers.jpg book.jpg c5ec7f83cd095a9fcef2b0747752f2f109110d7a
-          fetch_blob videos/train.mov train.mov c78f6a10c62294ffacb0b03b2734904a74e7bbb7
-          fetch_blob videos/waterfall.mp4 waterfall.mp4 f85f8b0741f7f778a3f082f6ef22113a5a309196
-          sha256sum "$RUNNER_TEMP"/engine-fixtures/*
-      - name: Actual Immich metadata and playback candidate test
-        env:
-          IO_PILOT_FIXTURES: ${{ runner.temp }}/engine-fixtures
-        run: scripts/e2e-test.sh immich-optimizer:photo-pilot -v -run '^TestCandidateProfileMetadataPlayback$'
+      - name: Actual Immich special media candidate test
+        run: scripts/e2e-test.sh immich-optimizer:photo-pilot -v -run '^TestCandidateSpecialMedia$'
