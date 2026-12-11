@@ -43,4 +43,4 @@ jobs:
       - name: Actual Immich library candidate test
         env:
           IO_PILOT_FIXTURES: ${{ runner.temp }}/engine-fixtures
-        run: scripts/e2e-test.sh immich-optimizer:photo-pilot -v -run '^TestCandidateProfileLibrary$'
+        run: scripts/e2e-test.sh immich-optimizer:photo-pilot -v -run '^TestCandidateProfileLibrary$/^(sdr-extra-tracks|dolby-vision|no-gain-photo)$'

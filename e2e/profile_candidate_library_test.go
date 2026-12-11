@@ -87,11 +87,26 @@ func TestCandidateProfileLibrary(t *testing.T) {
 					m["library.replaces"] != before.ID || m["library.state"] != nil {
 					t.Fatalf("replacement, original trash state or provenance invalid: %v", events(audit, before.ID))
 				}
-			} else if a.ID != before.ID || a.OriginalFileName != name ||
-				a.Checksum != before.Checksum || !bytes.Equal(stored, original) ||
-				u.marker(t, a.ID) != nil || contains(events(audit, before.ID), "uploaded") ||
-				contains(events(audit, before.ID), "replaced") {
-				t.Fatal("protected or no-gain input was changed")
+			} else {
+				// Library mode intentionally records a kept marker on an
+				// unchanged original, unlike the proxy passthrough path.
+				m := u.marker(t, a.ID)
+				ev := events(audit, before.ID)
+				if a.ID != before.ID || a.OriginalFileName != name ||
+					a.Checksum != before.Checksum || !bytes.Equal(stored, original) {
+					t.Fatalf("original changed: sameID=%t sameName=%t sameChecksum=%t sameBytes=%t",
+						a.ID == before.ID, a.OriginalFileName == name, a.Checksum == before.Checksum, bytes.Equal(stored, original))
+				}
+				if m == nil || m["kept.note"] != "conversion gave no size reduction" ||
+					m["versions.count"] != float64(1) || m["original.sha1"] != fileSHA1(t, tc.path) ||
+					m["original.name"] != name || m["original.size"] != float64(len(original)) ||
+					m["library.replaces"] != nil || m["library.state"] != nil || m["latest.sha1"] != nil {
+					t.Fatalf("invalid kept marker: %v", m)
+				}
+				if !contains(ev, "kept") || contains(ev, "uploaded") ||
+					contains(ev, "replaced") || contains(ev, "failed") {
+					t.Fatalf("invalid kept audit events: %v", ev)
+				}
 			}
 			local := filepath.Join(t.TempDir(), "stored"+tc.extension)
 			if err := os.WriteFile(local, stored, 0o600); err != nil {
