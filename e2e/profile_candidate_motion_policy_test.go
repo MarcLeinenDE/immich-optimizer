@@ -110,7 +110,8 @@ func TestCandidateAppleLivePair(t *testing.T) {
 			}
 			vid := upload(videoPath, nil)
 			pid := upload(photoPath, map[string]string{"livePhotoVideoId": vid})
-			u.waitReady(t, vid)
+			// Immich deliberately skips thumbnail generation for hidden assets.
+			// Pairing plus actual video download/decode below is the readiness gate.
 			u.waitReady(t, pid)
 			eventually(t, time.Minute, "photo linked to its own video", func() bool {
 				a := u.asset(t, pid)

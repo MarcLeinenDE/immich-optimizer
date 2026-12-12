@@ -27,15 +27,15 @@ jobs:
       - name: Build existing optimizer image
         id: build
         run: scripts/build-image.sh immich-optimizer:photo-pilot
-      - name: TIFF research in a disposable derivative image
+      - name: Build disposable TIFF derivative image
         run: |
           docker build -t immich-optimizer:tiff-pilot -f - . <<'DOCKERFILE'
           FROM immich-optimizer:photo-pilot
           USER root
           RUN apt-get update && apt-get install -y --no-install-recommends libtiff-tools python3-pil && rm -rf /var/lib/apt/lists/*
+          COPY scripts/profile-tiff-pilot.py /opt/tiff_pilot.py
+          COPY scripts/profile-tiff-recode.py /opt/tiff_recode.py
           USER appuser
           DOCKERFILE
-          docker run --rm --network none --read-only --tmpfs /tmp:rw,size=128m --memory 1g --cpus 2 -v "$PWD/scripts/profile-tiff-pilot.py:/pilot.py:ro" --entrypoint python3 immich-optimizer:tiff-pilot /pilot.py
-      - name: Actual Immich motion policy and Apple pair pilot
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: scripts/e2e-test.sh immich-optimizer:photo-pilot -v -run '^TestCandidate(AndroidDropMotion|AppleLivePair)$'
+      - name: Actual Immich TIFF and Apple pair recheck
+        run: scripts/e2e-test.sh immich-optimizer:tiff-pilot -v -run '^TestCandidate(TIFFServer|AppleLivePair)$'
