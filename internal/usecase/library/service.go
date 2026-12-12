@@ -546,6 +546,10 @@ func (s *Service) asked(ctx context.Context, id string) error {
 	if err != nil {
 		return fmt.Errorf("reading asset: %w", err)
 	}
+	// A conversion tag is not permission to change an external original.
+	if a.LibraryID != "" {
+		return skip("it is in an external library")
+	}
 	for _, t := range a.TagIDs {
 		for v, tid := range s.tagValues {
 			if tid == t && (v == TagConvert || strings.HasPrefix(v, TagConvert+"/")) {
@@ -645,6 +649,9 @@ func (s *Service) secondCopy(ctx context.Context, listed entity.LibraryAsset, co
 	if err != nil {
 		return fmt.Errorf("reading asset: %w", err)
 	}
+	if old.LibraryID != "" {
+		return skip("it is in an external library")
+	}
 	if old.IsTrashed {
 		return skip("it is in the trash")
 	}
@@ -666,7 +673,7 @@ func (s *Service) secondCopy(ctx context.Context, listed entity.LibraryAsset, co
 	// What pointed here (an audit log entry, which is only a cache) is not
 	// confirmed by the asset itself, or the asset is someone else's that this
 	// user can merely see: not a second copy of it.
-	if conv.OwnerID != old.OwnerID || m == nil || m.Kept ||
+	if conv.LibraryID != "" || conv.OwnerID != old.OwnerID || m == nil || m.Kept ||
 		old.Checksum == "" || !strings.EqualFold(m.SHA1, old.Checksum) {
 		return errNotSecondCopy
 	}
@@ -1092,6 +1099,9 @@ func (s *Service) finish(ctx context.Context, old *entity.LibraryAsset, oldAlbum
 	now, err := s.api.GetAsset(ctx, old.ID)
 	if err != nil {
 		return fmt.Errorf("re-reading the original: %w", err)
+	}
+	if now.LibraryID != "" {
+		return &errChanged{"the original is in an external library"}
 	}
 	if now.IsTrashed {
 		return &errChanged{"the original was moved to the trash meanwhile"}
@@ -1526,6 +1536,15 @@ func fmtPos(a *entity.LibraryAsset) string {
 //   - not verified, original there: the half-made copy is removed and the
 //     original is converted afresh when the run reaches it.
 func (s *Service) resumePending(ctx context.Context, pending entity.LibraryAsset, m *entity.Marker, t *tally) error {
+	// Recovery must not trust a stale listing or the provenance marker as
+	// authority to mutate an external asset.
+	current, err := s.api.GetAsset(ctx, pending.ID)
+	if err != nil {
+		return fmt.Errorf("reading the unfinished replacement: %w", err)
+	}
+	if current.LibraryID != "" {
+		return skip("the unfinished replacement is in an external library")
+	}
 	if m.Replaces == "" {
 		return s.finalize(ctx, pending, m, t, "")
 	}
@@ -1533,6 +1552,11 @@ func (s *Service) resumePending(ctx context.Context, pending entity.LibraryAsset
 	var gone bool
 	switch {
 	case err == nil:
+		if old.LibraryID != "" {
+			// Keep both and leave the pending record for explicit review.
+			// Do not certify a replacement that must never be completed.
+			return &errSkip{reason: "the original of the unfinished replacement is in an external library; both are kept", review: true}
+		}
 		gone = old.IsTrashed
 	case errors.Is(err, entity.ErrAssetNotFound):
 		gone = true // the original no longer exists
