@@ -23,8 +23,9 @@ func TestCandidateSphericalVideo(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The pinned Google VR test video includes Spherical Video V1 metadata.
-	// This is an actual spherical video bitstream, not a renamed flat clip.
+	// The pinned spherical Google VR calibration clip is untagged despite its
+	// README. The verified derived fixture adds a V1 UUID without changing mdat.
+	// This is a genuine spherical projection, not a renamed flat clip.
 	if !bytes.Contains(source, []byte("GSpherical:Spherical")) ||
 		!bytes.Contains(source, []byte("equirectangular")) {
 		t.Fatal("expected spherical V1 metadata missing")
