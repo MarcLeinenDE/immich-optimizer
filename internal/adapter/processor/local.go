@@ -86,6 +86,8 @@ type fileProcessor struct {
 	// hasGainMap caches whether the original is an HDR photo (nil: not
 	// looked at yet).
 	hasGainMap *bool
+	// hasMotionPhoto caches the motion-photo detector for skip tasks.
+	hasMotionPhoto *bool
 	// taskName is the task that succeeded, taskCommand its command template.
 	taskName    string
 	taskCommand string
@@ -123,13 +125,18 @@ func (fp *fileProcessor) process(ctx context.Context, filePath string, tasks []e
 	// (the original is then delivered), not a failure.
 	var kept *entity.ProcessResult
 	matched, skipped := false, 0
+	var skipReasons []string
 
 	for i, task := range tasks {
 		if !fp.takes(task) {
 			if fp.matches(task) {
 				matched = true
 				skipped++
-				fp.logf("task %s is not used for %s: it is an HDR photo (gain_maps: skip)", task.Name, fp.originalFilename)
+				reason := fp.skipReason(task)
+				if !slices.Contains(skipReasons, reason) {
+					skipReasons = append(skipReasons, reason)
+				}
+				fp.logf("task %s is not used for %s: %s", task.Name, fp.originalFilename, reason)
 			}
 			continue
 		}
@@ -198,7 +205,7 @@ func (fp *fileProcessor) process(ctx context.Context, filePath string, tasks []e
 		kept.Cleanup()
 	}
 	if result == nil && len(attempts) == 0 {
-		return nil, &entity.ProcessError{Err: fmt.Errorf("every task for %s is set not to take HDR photos (gain_maps: skip, %d task(s))", fp.originalExtension, skipped)}
+		return nil, &entity.ProcessError{Err: fmt.Errorf("every task for %s was skipped (%s, %d task(s))", fp.originalExtension, strings.Join(skipReasons, "; "), skipped)}
 	}
 	if result == nil {
 		last := attempts[len(attempts)-1]
@@ -216,20 +223,31 @@ func (fp *fileProcessor) matches(task entity.Task) bool {
 	return slices.Contains(task.Extensions, utils.NormalizeExtension(fp.originalExtension))
 }
 
-// takes reports whether the task is used for the file: it is for its type,
-// and does not skip it for being an HDR photo.
+// takes reports whether the task matches and its explicit media policies allow it.
 func (fp *fileProcessor) takes(task entity.Task) bool {
-	if !fp.matches(task) {
-		return false
+	return fp.matches(task) && fp.skipReason(task) == ""
+}
+
+func (fp *fileProcessor) skipReason(task entity.Task) string {
+	if task.MotionPhotos == entity.MotionPhotosSkip {
+		if fp.hasMotionPhoto == nil {
+			has := motionphoto.IsMotionPhoto(fp.originalFile.Name())
+			fp.hasMotionPhoto = &has
+		}
+		if *fp.hasMotionPhoto {
+			return "detected motion photo (motion_photos: skip)"
+		}
 	}
-	if task.GainMaps != entity.GainMapsSkip {
-		return true
+	if task.GainMaps == entity.GainMapsSkip {
+		if fp.hasGainMap == nil {
+			has := motionphoto.HasGainMap(fp.originalFile.Name())
+			fp.hasGainMap = &has
+		}
+		if *fp.hasGainMap {
+			return "HDR photo (gain_maps: skip)"
+		}
 	}
-	if fp.hasGainMap == nil {
-		has := motionphoto.HasGainMap(fp.originalFile.Name())
-		fp.hasGainMap = &has
-	}
-	return !*fp.hasGainMap
+	return ""
 }
 
 func (fp *fileProcessor) anyTakes(tasks []entity.Task) bool {

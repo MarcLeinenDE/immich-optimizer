@@ -155,3 +155,52 @@ func TestMotionPhotosHEIC(t *testing.T) {
 		t.Errorf("drop_video: got %d of %d bytes as %q (split %q)", len(out), len(orig), res.ProcessedFilename, res.MotionPhotos)
 	}
 }
+
+
+// The skip policy is opt-in. Unlike keep, it must not invoke a conversion
+// command on a detected motion photo. A keep/empty fallback receives all bytes.
+func TestMotionPhotosSkip(t *testing.T) {
+	for _, name := range []string{"motion.jpg", "motion.heic", "still.jpg"} {
+		t.Run(name, func(t *testing.T) {
+			data, err := os.ReadFile(filepath.Join(motionFixtures, name))
+			if err != nil {
+				t.Fatal(err)
+			}
+			in := filepath.Join(t.TempDir(), name)
+			if err := os.WriteFile(in, data, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			ext := filepath.Ext(name)[1:]
+			p := NewLocalProcessor(nil, t.TempDir())
+			first := entity.Task{Name: "conversion", Extensions: []string{ext},
+				Command: `printf converted > "{{.dst_folder}}/{{.name}}.jpg"`, MotionPhotos: entity.MotionPhotosSkip}
+			fallback := entity.Task{Name: "original", Extensions: []string{ext}, MotionPhotos: entity.MotionPhotosKeep}
+			res, err := p.Process(context.Background(), in, []entity.Task{first, fallback})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer res.Cleanup()
+			got, err := os.ReadFile(res.ProcessedFilePath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if name == "still.jpg" {
+				if res.Task != first.Name || string(got) != "converted" {
+					t.Fatal("ordinary photo did not reach conversion task")
+				}
+			} else {
+				if res.Task != fallback.Name || !bytes.Equal(got, data) || res.MotionPhotos != "" {
+					t.Fatal("motion photo did not reach unchanged fallback")
+				}
+				if r, err := p.Process(context.Background(), in, []entity.Task{first}); err == nil {
+					r.Cleanup()
+					t.Fatal("motion photo unexpectedly processed without fallback")
+				}
+			}
+			after, err := os.ReadFile(in)
+			if err != nil || !bytes.Equal(data, after) {
+				t.Fatal("input changed")
+			}
+		})
+	}
+}

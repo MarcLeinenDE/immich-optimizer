@@ -605,6 +605,9 @@ func TestLoadTasksMotionPhotosPolicy(t *testing.T) {
 		// ...and a task can override it.
 		{"motion_photos: drop_video\ntasks:\n" + task("    motion_photos: drop_photo\n"), entity.MotionPhotosDropVideo, entity.MotionPhotosDropPhoto, false},
 		{"tasks:\n" + task("    motion_photos: drop_video\n"), entity.MotionPhotosKeep, entity.MotionPhotosDropVideo, false},
+		{"motion_photos: skip\ntasks:\n" + task(""), entity.MotionPhotosSkip, entity.MotionPhotosSkip, false},
+		{"motion_photos: skip\ntasks:\n" + task("    motion_photos: keep\n"), entity.MotionPhotosSkip, entity.MotionPhotosKeep, false},
+		{"tasks:\n" + task("    motion_photos: skip\n"), entity.MotionPhotosKeep, entity.MotionPhotosSkip, false},
 		{"motion_photos: sometimes\ntasks:\n" + task(""), "", "", true},
 		{"tasks:\n" + task("    motion_photos: sometimes\n"), "", "", true},
 	}

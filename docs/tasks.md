@@ -184,6 +184,7 @@ A motion photo is a photo with a short video embedded in the same file (Android/
 | `keep` | the file as it is, photo and video together (built-in default) |
 | `drop_video` | only the photo |
 | `drop_photo` | only the video, as an `.mp4` |
+| `skip` | the task is not used for detected motion photos; the next matching task gets them |
 
 Set it at the top of the file as the default for all tasks, and on a task to override it:
 
@@ -203,7 +204,7 @@ tasks:
 
 **The bundled profiles set `drop_video`: keep the photo, drop the video.** A tasks file without the key keeps motion photos as they are.
 
-**`keep` with a converting task rarely keeps the video.** Lossy encoders drop it without notice, and `cjxl --lossless_jpeg=1` hides it inside the output where Immich cannot play it. To really keep a motion photo intact, use `keep` on a passthrough task (empty command).
+**`keep` with a converting task rarely keeps the video.** Lossy encoders drop it without notice, and `cjxl --lossless_jpeg=1` hides it inside the output where Immich cannot play it. To really keep a detected motion photo intact while converting ordinary photos, set `motion_photos: skip` on the converting task and `motion_photos: keep` on a matching passthrough task (empty command). Set `gain_maps: keep` on the fallback if the converting task skips gain maps. If every matching task skips the file, processing fails rather than silently dropping the video. The skip policy is limited to the existing detector described below; it does not identify Apple Live Photo pairs or all proprietary motion formats.
 
 How the setting applies:
 

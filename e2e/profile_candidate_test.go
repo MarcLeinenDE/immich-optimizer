@@ -50,12 +50,20 @@ tasks:
       cp "$src" "$dst.{{.extension}}"
     fi
 - name: pilot-q80
+  motion_photos: skip
   extensions: [jpg, jpeg]
   command: |
     cjxl --lossless_jpeg=0 -q 80 -e 5 --num_threads=4 "{{.src_folder}}/{{.name}}.{{.extension}}" "{{.dst_folder}}/{{.name}}.jxl"
 - name: keep-jpeg
+  motion_photos: keep
+  gain_maps: keep
   extensions: [jpg, jpeg]
   command: ""
+- name: keep-other-supported-media
+  motion_photos: keep
+  gain_maps: keep
+  command: ""
+  extensions: [3fr, ari, arw, cap, cin, cr2, cr3, crw, dcr, dng, erf, fff, iiq, k25, kdc, mrw, nef, nrw, orf, ori, pef, psd, raf, raw, rw2, rwl, sr2, srf, srw, x3f, avif, bmp, gif, jfif, png, webp, heic, heif, hif, insp, jp2, jpe, jxl, mpo, svg, tif, tiff, 3gp, 3gpp, avi, flv, insv, m2t, m2ts, m4v, mkv, mpe, mpeg, mpg, mts, mxf, ts, vob, webm, wmv]
 `
 
 const candidateNoGainTasks = `tasks:

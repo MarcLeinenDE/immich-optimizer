@@ -116,3 +116,36 @@ func TestCandidateSpecialMedia(t *testing.T) {
 		})
 	}
 }
+
+
+// Positive control: the skip/fallback policy must not disable ordinary JPEG
+// conversion. The fixture is the same pinned real image used in the pilot.
+func TestCandidateSpecialMediaOrdinaryJPEG(t *testing.T) {
+	dir := os.Getenv("IO_PILOT_FIXTURES")
+	if dir == "" {
+		t.Fatal("set IO_PILOT_FIXTURES to verified pilot media")
+	}
+	path := filepath.Join(dir, "book.jpg")
+	source, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	u := newUser(t)
+	proxy := candidatePilotProxy(t, candidatePilotTasks)
+	status, body := u.upload(t, proxy, path, "book.jpg", nil)
+	if status != http.StatusCreated || body["id"] == "" {
+		t.Fatalf("upload: %d %s", status, body["_body"])
+	}
+	a := u.waitReady(t, body["id"])
+	stored := retirementOriginal(t, u, immichURL, a.ID)
+	m := u.marker(t, a.ID)
+	if len(stored) >= len(source) || a.OriginalMimeType != "image/jxl" ||
+		m == nil || m["original.sha1"] != fileSHA1(t, path) {
+		t.Fatal("ordinary JPEG positive control was not optimized")
+	}
+	after, err := os.ReadFile(path)
+	if err != nil || !bytes.Equal(source, after) {
+		t.Fatal("reference changed")
+	}
+	t.Logf("SPECIAL_POSITIVE input=%d stored=%d", len(source), len(stored))
+}

@@ -520,8 +520,8 @@ func configFingerprint(dir string, logger *customlogger.Logger) string {
 }
 
 func motionPhotosError(where, got string) string {
-	return fmt.Sprintf("%s motion_photos must be %q, %q or %q, got %q", where,
-		entity.MotionPhotosKeep, entity.MotionPhotosDropVideo, entity.MotionPhotosDropPhoto, got)
+	return fmt.Sprintf("%s motion_photos must be %q, %q, %q or %q, got %q", where,
+		entity.MotionPhotosKeep, entity.MotionPhotosDropVideo, entity.MotionPhotosDropPhoto, entity.MotionPhotosSkip, got)
 }
 
 func gainMapsError(where, got string) string {
