@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -172,6 +173,13 @@ func TestCandidateProtectedLibrary(t *testing.T) {
 	if ordinary.ID == protected.ID || ordinary.Checksum != sha1Base64(t, control) {
 		t.Fatal("managed control identity is not distinct from external asset")
 	}
+	// Establish a real mobile sync session before the managed replacement.
+	// The external path checksum is a distinct identity despite equal bytes.
+	device := retirementReadySession(t, u, immichURL, "B5 managed original", ordinary.Checksum, ordinary.ID)
+	if !device.has(protected.ID) || device.trashed(protected.ID) ||
+		!slices.Equal(device.matches(protected.Checksum, false), []string{protected.ID}) {
+		t.Fatal("external asset missing from initial sync")
+	}
 	u.tag(t, tagConvert, protected.ID, ordinary.ID)
 	eventually(t, time.Minute, "both assets explicitly selected", func() bool {
 		return contains(u.tags(t, protected.ID), tagConvert) && contains(u.tags(t, ordinary.ID), tagConvert)
@@ -194,6 +202,39 @@ func TestCandidateProtectedLibrary(t *testing.T) {
 		t.Fatal("control source changed")
 	}
 	t.Logf("B5_CONTROL input=%d stored=%d old=%s new=%s", len(controlBytes), len(stored), ordinary.ID, replacement)
+
+	// Exercise the changed retirementSnapshot against actual v3.4.2 JSON.
+	// A managed asset has libraryId:null; an external asset has a UUID.
+	for _, id := range []string{ordinary.ID, replacement} {
+		var dto map[string]any
+		must(t, u.key, http.MethodGet, "/assets/"+id, nil, &dto)
+		if value, present := dto["libraryId"]; !present || value != nil {
+			t.Fatalf("managed asset %s does not expose explicit null libraryId", id)
+		}
+	}
+	_, proxy := startOptimizer(t, map[string]string{
+		"IO_MODE": "proxy", "IO_EXPERIMENTAL_RETIREMENT_SYNC": "true",
+		"IO_PROXY_CONVERT_UPLOADS": "false", "IO_PROXY_CONVERT_DOWNLOADS": "false",
+	}, true, logDir+":/undone")
+	if !device.wait(t, proxy, func() bool {
+		return device.has(replacement) && device.trashed(ordinary.ID) &&
+			device.has(protected.ID) && !device.trashed(protected.ID) &&
+			len(device.matches(ordinary.Checksum, false)) == 1
+	}) {
+		t.Fatal("managed retirement and protected external asset not synchronized")
+	}
+	if !slices.Contains(device.rewrites, retirementEvent{"trash", ordinary.ID}) ||
+		len(device.candidates) != 0 ||
+		!slices.Equal(device.matches(protected.Checksum, false), []string{protected.ID}) {
+		t.Fatalf("unexpected sync classification: rewrites=%v candidates=%v", device.rewrites, device.candidates)
+	}
+	for _, event := range device.rewrites {
+		if event.id == protected.ID {
+			t.Fatal("external original treated as an optimizer retirement")
+		}
+	}
+	check("sync", 2)
+	t.Log("B5_SYNC managed_retirement=true local_delete_candidates=0 external_identity_preserved=true")
 
 	// Deliberately inconsistent recovery provenance, only in this isolated
 	// test server. A managed replacement must never authorize retirement of
