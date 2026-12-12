@@ -137,8 +137,11 @@ func TestCandidateProtectedLibrary(t *testing.T) {
 		code, logs, audit := runLibrary(t, u, logDir, map[string]string{
 			"E2E_TAGS": "own", "IO_TASKS_FILE": "/pilot/tasks.yaml",
 		}, cfg+":/pilot:ro", "--cpus=4", "--memory=8g")
+		// Preserve diagnosis even when the process exits normally but a
+		// per-asset conversion fails or is deferred.
+		t.Logf("B5 library exit=%d logs:\n%s", code, strings.ReplaceAll(logs, u.keyS, "[test-key-redacted]"))
 		if code != 0 {
-			t.Fatalf("library exited %d: %s", code, logs)
+			t.Fatalf("library exited %d", code)
 		}
 		if replacedBy(audit, protected.ID) != "" {
 			t.Fatal("protected original has replacement audit entry")
@@ -153,16 +156,22 @@ func TestCandidateProtectedLibrary(t *testing.T) {
 	}
 	run()
 	check("untagged", 1)
-	control := filepath.Join(fixtures, "rocks.jpg")
+	control := filepath.Join(fixtures, "book.jpg")
 	controlBytes, err := os.ReadFile(control)
 	if err != nil {
 		t.Fatal(err)
 	}
-	status, b := u.upload(t, immichURL, control, "rocks.jpg", nil)
+	if !bytes.Equal(controlBytes, source) || filepath.Clean(control) == filepath.Clean(path) {
+		t.Fatal("control must be an independent copy of the proven convertible JPEG")
+	}
+	status, b := u.upload(t, immichURL, control, "managed-book.jpg", nil)
 	if status != http.StatusCreated || b["id"] == "" {
 		t.Fatalf("control upload: %d %v", status, b)
 	}
 	ordinary := u.waitReady(t, b["id"])
+	if ordinary.ID == protected.ID || ordinary.Checksum != sha1Base64(t, control) {
+		t.Fatal("managed control identity is not distinct from external asset")
+	}
 	u.tag(t, tagConvert, protected.ID, ordinary.ID)
 	eventually(t, time.Minute, "both assets explicitly selected", func() bool {
 		return contains(u.tags(t, protected.ID), tagConvert) && contains(u.tags(t, ordinary.ID), tagConvert)
@@ -171,7 +180,7 @@ func TestCandidateProtectedLibrary(t *testing.T) {
 	check("tagged", 2)
 	replacement := replacedBy(audit, ordinary.ID)
 	if replacement == "" || replacement == ordinary.ID || !u.asset(t, ordinary.ID).IsTrashed {
-		t.Fatal("ordinary positive control was not replaced")
+		t.Fatalf("ordinary positive control was not replaced: old=%s replacement=%q events=%v", ordinary.ID, replacement, events(audit, ordinary.ID))
 	}
 	a := u.waitReady(t, replacement)
 	stored := retirementOriginal(t, u, immichURL, a.ID)
@@ -179,6 +188,10 @@ func TestCandidateProtectedLibrary(t *testing.T) {
 	if len(stored) >= len(controlBytes) || a.OriginalMimeType != "image/jxl" || a.IsTrashed ||
 		m == nil || m["original.sha1"] != fileSHA1(t, control) {
 		t.Fatal("ordinary positive control invalid")
+	}
+	after, err := os.ReadFile(control)
+	if err != nil || !bytes.Equal(after, controlBytes) {
+		t.Fatal("control source changed")
 	}
 	t.Logf("B5_CONTROL input=%d stored=%d old=%s new=%s", len(controlBytes), len(stored), ordinary.ID, replacement)
 }
