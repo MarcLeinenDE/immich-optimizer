@@ -95,6 +95,8 @@ func TestRetirementPrototypeRejectUncertainSnapshots(t *testing.T) {
 		mutate func(map[string]retirementAssetSnapshot)
 	}{
 		{"successor absent", func(s map[string]retirementAssetSnapshot) { delete(s, rpNew) }},
+		{"external successor", func(s map[string]retirementAssetSnapshot) { v := s[rpNew]; v.external = true; s[rpNew] = v }},
+		{"external original", func(s map[string]retirementAssetSnapshot) { v := s[rpOld]; v.external = true; s[rpOld] = v }},
 		{"successor trashed", func(s map[string]retirementAssetSnapshot) { v := s[rpNew]; v.trashed = true; s[rpNew] = v }},
 		{"wrong successor owner", func(s map[string]retirementAssetSnapshot) { v := s[rpNew]; v.owner = rpOther; s[rpNew] = v }},
 		{"wrong successor bytes", func(s map[string]retirementAssetSnapshot) { v := s[rpNew]; v.checksum = rpOriginal; s[rpNew] = v }},

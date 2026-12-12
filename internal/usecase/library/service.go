@@ -915,6 +915,11 @@ func (s *Service) replace(ctx context.Context, old *entity.LibraryAsset, oldItem
 	if err != nil {
 		return fmt.Errorf("uploading the converted file: %w", err)
 	}
+	// Never treat an external asset (or a foreign/identical ID) as the
+	// managed target of an optimizer replacement, including duplicates.
+	if err := s.checkManagedTarget(ctx, old, up.ID); err != nil {
+		return err
+	}
 	if up.Duplicate {
 		// Immich already holds these exact bytes. That is fine only when it
 		// is our own unfinished replacement of this very asset.
@@ -933,7 +938,7 @@ func (s *Service) replace(ctx context.Context, old *entity.LibraryAsset, oldItem
 	e.Event, e.NewAsset = "uploaded", newID
 	if err := s.record(e); err != nil {
 		// No record, no change: remove what was just created.
-		_ = s.api.Delete(context.WithoutCancel(ctx), []string{newID})
+		_ = s.deleteManagedTarget(context.WithoutCancel(ctx), old, newID)
 		return err
 	}
 
@@ -952,7 +957,7 @@ func (s *Service) replace(ctx context.Context, old *entity.LibraryAsset, oldItem
 		}
 		rb := entry
 		rb.Event, rb.NewAsset, rb.Detail = "rolled_back", newID, err.Error()
-		if derr := s.api.Delete(context.WithoutCancel(ctx), []string{newID}); derr != nil {
+		if derr := s.deleteManagedTarget(context.WithoutCancel(ctx), old, newID); derr != nil {
 			rb.Event = "rollback_failed"
 			rb.Detail = fmt.Sprintf("%v; and deleting the new asset failed: %v. A later check will settle it.", err, derr)
 		} else {
@@ -1035,6 +1040,29 @@ func (s *Service) writeKept(ctx context.Context, old *entity.LibraryAsset, note 
 // original to the trash. verified is the new asset's marker for the moment
 // between verification and the trash. On error the caller removes the new
 // asset.
+// checkManagedTarget is an authority check, not a byte-integrity check.
+// A corrupt newly uploaded managed target must still be rollbackable.
+func (s *Service) checkManagedTarget(ctx context.Context, old *entity.LibraryAsset, id string) error {
+	if id == "" || id == old.ID {
+		return fmt.Errorf("invalid replacement target")
+	}
+	target, err := s.api.GetAsset(ctx, id)
+	if err != nil {
+		return fmt.Errorf("reading replacement target: %w", err)
+	}
+	if target.ID != id || target.OwnerID != old.OwnerID || target.LibraryID != "" {
+		return fmt.Errorf("replacement target is not an owned managed asset")
+	}
+	return nil
+}
+
+func (s *Service) deleteManagedTarget(ctx context.Context, old *entity.LibraryAsset, id string) error {
+	if err := s.checkManagedTarget(ctx, old, id); err != nil {
+		return err
+	}
+	return s.api.Delete(ctx, []string{id})
+}
+
 func (s *Service) finish(ctx context.Context, old *entity.LibraryAsset, oldAlbums []entity.LibraryAlbum, newID, convertedSHA1 string, entry Entry, verified entity.MetadataItem) error {
 	if err := s.api.CopyAsset(ctx, old.ID, newID); err != nil {
 		return fmt.Errorf("copying albums, links, stack and sidecar: %w", err)

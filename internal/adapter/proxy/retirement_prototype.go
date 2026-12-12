@@ -88,6 +88,7 @@ func readRetirementIndex(r io.Reader) (retirementIndex, error) {
 
 type retirementAssetSnapshot struct {
 	exists, trashed bool
+	external        bool
 	owner, checksum string
 	marker          *entity.Marker
 }
@@ -147,7 +148,7 @@ func (idx retirementIndex) decide(owner, old string, read func(string) (retireme
 		break
 	}
 	next, err := read(id)
-	if err != nil || !next.exists || next.trashed || next.owner != owner || !strings.EqualFold(next.checksum, p.convertedHash) {
+	if err != nil || !next.exists || next.external || next.trashed || next.owner != owner || !strings.EqualFold(next.checksum, p.convertedHash) {
 		return retirementUnresolved
 	}
 	m := next.marker
@@ -179,7 +180,7 @@ func (idx retirementIndex) decide(owner, old string, read func(string) (retireme
 			return retirementUnresolved
 		}
 		previous, err := read(l.id)
-		if err != nil || (previous.exists && (previous.owner != owner || !previous.trashed || !strings.EqualFold(previous.checksum, hashes[offset+i]))) {
+		if err != nil || (previous.exists && (previous.external || previous.owner != owner || !previous.trashed || !strings.EqualFold(previous.checksum, hashes[offset+i]))) {
 			return retirementUnresolved
 		}
 	}

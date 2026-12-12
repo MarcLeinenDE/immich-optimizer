@@ -85,12 +85,18 @@ func (s *Server) retirementSnapshot(ctx context.Context, h http.Header, id strin
 		Checksum string `json:"checksum"`
 		Trashed  *bool  `json:"isTrashed"`
 		Offline  *bool  `json:"isOffline"`
+		LibraryID json.RawMessage `json:"libraryId"`
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&a); err != nil {
 		return retirementAssetSnapshot{}, err
 	}
 	if a.ID != id || a.Owner == "" || a.Trashed == nil || a.Offline == nil || *a.Offline {
 		return retirementAssetSnapshot{}, fmt.Errorf("invalid or offline asset snapshot")
+	}
+	// Explicit null is the managed-library identity in the pinned API.
+	// Missing or external identity cannot authorize a retirement rewrite.
+	if string(a.LibraryID) != "null" {
+		return retirementAssetSnapshot{}, fmt.Errorf("non-managed or unknown library identity")
 	}
 	hash, err := base64.StdEncoding.DecodeString(a.Checksum)
 	if err != nil || len(hash) != 20 {

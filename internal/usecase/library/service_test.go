@@ -1791,3 +1791,33 @@ func TestExternalLibraryRecoveryFreshCopyCheck(t *testing.T) {
 		t.Fatalf("external pending copy changed: err=%v calls=%v", err, h.im.calls)
 	}
 }
+
+// Synthetic inconsistent API responses; native external imports normally
+// use path hashes, not the content hash used by managed uploads.
+func TestExternalLibraryDuplicateTargetRejected(t *testing.T) {
+	h := newHarness(t)
+	old := h.im.add("IMG_1.jpg", photo(1))
+	n := pendingCopy(h, old)
+	n.LibraryID = "protected"
+	sum, err := h.run()
+	if err != nil || sum.Replaced != 0 || n.deleted || n.IsTrashed || old.IsTrashed || len(h.im.calls) != 0 {
+		t.Fatalf("external duplicate target changed: summary=%+v err=%v calls=%v", sum, err, h.im.calls)
+	}
+}
+
+func TestExternalLibraryRollbackTargetRejected(t *testing.T) {
+	h := newHarness(t)
+	old := h.im.add("IMG_1.jpg", photo(1))
+	n := pendingCopy(h, old)
+	n.LibraryID = "protected"
+	j, err := audit.Open(h.logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer j.Close()
+	svc := New(h.cfg, h.im, h.conv, j, nil)
+	if err := svc.deleteManagedTarget(context.Background(), &old.LibraryAsset, n.ID); err == nil ||
+		n.deleted || n.IsTrashed || len(h.im.calls) != 0 {
+		t.Fatalf("external rollback target changed: err=%v calls=%v", err, h.im.calls)
+	}
+}
