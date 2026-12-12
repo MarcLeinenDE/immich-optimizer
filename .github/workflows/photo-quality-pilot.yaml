@@ -1,4 +1,4 @@
-name: Candidate panorama still pilot
+name: Candidate panorama guard recheck
 
 on:
   push:
@@ -45,7 +45,9 @@ jobs:
           test "$w" -eq "$((2*h))"
           exif -overwrite_original -XMP-GPano:ProjectionType=equirectangular -XMP-GPano:UsePanoramaViewer=True "-XMP-GPano:FullPanoWidthPixels=$w" "-XMP-GPano:FullPanoHeightPixels=$h" "-XMP-GPano:CroppedAreaImageWidthPixels=$w" "-XMP-GPano:CroppedAreaImageHeightPixels=$h" -XMP-GPano:CroppedAreaLeftPixels=0 -XMP-GPano:CroppedAreaTopPixels=0 /media/photo.jpg
           test "$(git hash-object "$RUNNER_TEMP/pano/pannellum-source.jpg")" = b662762fa9764d127095b4d56771e26b5aee7e7a
-      - name: Actual Immich panorama preservation
+          curl --fail --location --retry 2 --max-time 180 'https://raw.githubusercontent.com/immich-app/test-assets/2228520c31c6cbc8df69698e129e308b9fc59c96/albums/text/book-beside-flowers.jpg' -o "$RUNNER_TEMP/pano/book.jpg"
+          test "$(git hash-object "$RUNNER_TEMP/pano/book.jpg")" = c5ec7f83cd095a9fcef2b0747752f2f109110d7a
+      - name: Actual Immich panorama preservation and JPEG positive control
         env:
           IO_PILOT_FIXTURES: ${{ runner.temp }}/pano
-        run: scripts/e2e-test.sh immich-optimizer:photo-pilot -v -run '^TestCandidatePanoramaStills$'
+        run: scripts/e2e-test.sh immich-optimizer:photo-pilot -v -run '^TestCandidate(PanoramaStills|SpecialMediaOrdinaryJPEG)$'

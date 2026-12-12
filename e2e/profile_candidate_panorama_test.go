@@ -84,6 +84,7 @@ func TestCandidatePanoramaStills(t *testing.T) {
 				t.Error("panorama projection or GPano metadata not preserved")
 			}
 			if !unchanged || a.OriginalMimeType != b.OriginalMimeType || a.Checksum != b.Checksum ||
+				b.Checksum != sha1Base64(t, path) || a.OriginalFileName != b.OriginalFileName || len(candidate.live(t)) != 1 ||
 				candidate.marker(t, b.ID) != nil || b.IsTrashed {
 				t.Error("spherical JPEG must remain byte-identical until native original viewer compatibility is proven")
 			}
@@ -100,6 +101,10 @@ func TestCandidatePanoramaStills(t *testing.T) {
 					t.Fatal(err)
 				}
 				candidateDecode(t, p, false)
+			}
+			status, body := candidate.upload(t, proxy, path, name, nil)
+			if status != http.StatusOK || body["status"] != "duplicate" || body["id"] != b.ID {
+				t.Errorf("repeat upload not deduplicated: %d %s", status, body["_body"])
 			}
 			after, err := os.ReadFile(path)
 			if err != nil || !bytes.Equal(after, source) {

@@ -53,7 +53,20 @@ tasks:
   motion_photos: skip
   extensions: [jpg, jpeg]
   command: |
-    cjxl --lossless_jpeg=0 -q 80 -e 5 --num_threads=4 "{{.src_folder}}/{{.name}}.{{.extension}}" "{{.dst_folder}}/{{.name}}.jxl"
+    set -eu
+    src="{{.src_folder}}/{{.name}}.{{.extension}}"
+    # Protect any detected GPano metadata, not just one projection value.
+    # Require a positive JPEG identification; missing tools, warnings or
+    # invalid output fall through to the untouched-original JPEG task.
+    if ! info=$(exiftool -j -FileType -Warning -Error -XMP-GPano:all "$src" 2>&1); then
+      echo "JPEG metadata inspection failed; use original fallback" >&2
+      exit 1
+    fi
+    if ! printf '%s' "$info" | jq -e 'type == "array" and length == 1 and .[0].FileType == "JPEG" and (.[0] | del(.SourceFile, .FileType) | length == 0)' >/dev/null; then
+      echo "GPano or uncertain metadata; use original fallback" >&2
+      exit 1
+    fi
+    cjxl --lossless_jpeg=0 -q 80 -e 5 --num_threads=4 "$src" "{{.dst_folder}}/{{.name}}.jxl"
 - name: keep-jpeg
   motion_photos: keep
   gain_maps: keep
