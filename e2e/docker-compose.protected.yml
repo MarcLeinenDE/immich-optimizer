@@ -1,0 +1,8 @@
+# Only used by the protected-library E2E pilot.
+services:
+  immich-server:
+    volumes:
+      - type: bind
+        source: ${E2E_PROTECTED_DIR:?isolated fixture directory required}
+        target: /e2e-protected
+        read_only: true

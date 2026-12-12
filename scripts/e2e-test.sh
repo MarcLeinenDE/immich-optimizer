@@ -29,6 +29,11 @@ cd "$(dirname "$0")/.."
 . scripts/dev-env.sh
 export E2E_PORT="${E2E_PORT:-12383}"
 COMPOSE=(docker compose -f e2e/docker-compose.yml)
+# Optional isolated external-library test fixture, never a production library.
+if [ -n "${E2E_PROTECTED_DIR:-}" ]; then
+  test -d "$E2E_PROTECTED_DIR"
+  COMPOSE+=(-f e2e/docker-compose.protected.yml)
+fi
 if [ -n "${E2E_ML:-}" ]; then
   COMPOSE+=(--profile ml)
   export E2E_ML_ENABLED=true
