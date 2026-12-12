@@ -4,7 +4,9 @@ package e2e
 
 import (
 	"bytes"
+	"crypto/sha1" // #nosec G505 -- match Immich external-library path identity
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"os"
@@ -84,14 +86,34 @@ func TestCandidateProtectedLibrary(t *testing.T) {
 		must(t, u.key, http.MethodGet, "/assets/"+protected.ID, nil, &assoc)
 		a := u.asset(t, protected.ID)
 		current, err := os.ReadFile(path)
-		if err != nil || !bytes.Equal(source, current) ||
-			assoc.LibraryID != library.ID || assoc.OriginalPath != "/e2e-protected/book.jpg" ||
-			a.ID != protected.ID || a.IsTrashed || a.Checksum != protected.Checksum ||
-			a.Checksum != sha1Base64(t, path) || a.ExifInfo.Size != int64(len(source)) ||
-			a.OriginalFileName != protected.OriginalFileName ||
-			u.marker(t, a.ID) != nil || len(u.live(t)) != expectedCount ||
-			!bytes.Equal(retirementOriginal(t, u, immichURL, a.ID), source) {
-			t.Fatalf("protected original/association/state changed: stage=%s", stage)
+		if err != nil {
+			t.Fatal(err)
+		}
+		const expectedPath = "/e2e-protected/book.jpg"
+		// Immich v3.4.2 external imports use SHA1("path:"+normalizedPath),
+		// not SHA1(file). Verify that identity separately from media bytes.
+		pathSum := sha1.Sum([]byte("path:" + expectedPath)) // #nosec G401 -- path identity, not security
+		expectedChecksum := base64.StdEncoding.EncodeToString(pathSum[:])
+		if assoc.LibraryID != library.ID || assoc.OriginalPath != expectedPath || a.ID != protected.ID {
+			t.Fatalf("stage=%s association: id=%q want=%q library=%q want=%q path=%q want=%q", stage, a.ID, protected.ID, assoc.LibraryID, library.ID, assoc.OriginalPath, expectedPath)
+		}
+		if a.Checksum != protected.Checksum || a.Checksum != expectedChecksum {
+			t.Fatalf("stage=%s path checksum: got=%q baseline=%q expected=%q", stage, a.Checksum, protected.Checksum, expectedChecksum)
+		}
+		if a.IsTrashed || a.OriginalFileName != protected.OriginalFileName || a.ExifInfo.Size != int64(len(source)) {
+			t.Fatalf("stage=%s state: trashed=%t name=%q baseline=%q size=%d expected=%d", stage, a.IsTrashed, a.OriginalFileName, protected.OriginalFileName, a.ExifInfo.Size, len(source))
+		}
+		if !bytes.Equal(source, current) {
+			t.Fatalf("stage=%s disk bytes changed: original=%x current=%x", stage, sha256.Sum256(source), sha256.Sum256(current))
+		}
+		if marker := u.marker(t, a.ID); marker != nil {
+			t.Fatalf("stage=%s protected asset has optimizer marker: %v", stage, marker)
+		}
+		if count := len(u.live(t)); count != expectedCount {
+			t.Fatalf("stage=%s visible assets=%d expected=%d", stage, count, expectedCount)
+		}
+		if stored := retirementOriginal(t, u, immichURL, a.ID); !bytes.Equal(stored, source) {
+			t.Fatalf("stage=%s server original differs: original=%x download=%x", stage, sha256.Sum256(source), sha256.Sum256(stored))
 		}
 		status, h, preview := candidateMediaGet(t, u, a.ID+"/thumbnail?size=preview", "")
 		if status != http.StatusOK || len(preview) == 0 || !strings.HasPrefix(h.Get("Content-Type"), "image/") {
