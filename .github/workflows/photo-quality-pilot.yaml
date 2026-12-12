@@ -1,4 +1,4 @@
-name: Candidate motion and live-photo pilot
+name: Candidate RAW and HDR still pilot
 
 on:
   push:
@@ -27,15 +27,22 @@ jobs:
       - name: Build existing optimizer image
         id: build
         run: scripts/build-image.sh immich-optimizer:photo-pilot
-      - name: Build disposable TIFF derivative image
+      - name: Fetch pinned RAW and HDR still fixtures
         run: |
-          docker build -t immich-optimizer:tiff-pilot -f - . <<'DOCKERFILE'
-          FROM immich-optimizer:photo-pilot
-          USER root
-          RUN apt-get update && apt-get install -y --no-install-recommends libtiff-tools python3-pil && rm -rf /var/lib/apt/lists/*
-          COPY scripts/profile-tiff-pilot.py /opt/tiff_pilot.py
-          COPY scripts/profile-tiff-recode.py /opt/tiff_recode.py
-          USER appuser
-          DOCKERFILE
-      - name: Actual Immich TIFF and Apple pair recheck
-        run: scripts/e2e-test.sh immich-optimizer:tiff-pilot -v -run '^TestCandidate(TIFFServer|AppleLivePair)$'
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/raw-hdr"
+          fetch() {
+            curl --fail --location --retry 2 --max-time 180 "https://raw.githubusercontent.com/immich-app/test-assets/2228520c31c6cbc8df69698e129e308b9fc59c96/$1" -o "$RUNNER_TEMP/raw-hdr/$2"
+            test "$(git hash-object "$RUNNER_TEMP/raw-hdr/$2")" = "$3"
+          }
+          fetch 'formats/raw/Canon/EOS_30D.CR2' 'canon.CR2' 'd0d38fb738e1c893e3b40701c2b9bd6163dca5b9'
+          fetch 'formats/raw/Nikon/D80/glarus.nef' 'nikon.nef' '34f5c57b5d1f5f2e7eab78268e345116c42f6433'
+          fetch 'formats/raw/Fujifilm/X100V_compressed.RAF' 'fuji.RAF' '1a604712716412dd7a34fddedd9e445343cdcfb3'
+          fetch 'formats/raw/Ricoh/GR3/Ricoh_GR3-450.DNG' 'ricoh.DNG' '92875c944875ea0f8df1beb909d7c4ed24352402'
+          fetch 'formats/avif/10bit-HDR-P3-nclx.avif' 'hdr.avif' '099024028b21bc970a9fbd3be0e1b14d7330e84b'
+          fetch 'formats/jxl/16bit-HDR-P3-nclx.jxl' 'hdr.jxl' '93437ef4baaf297c2d611f7acc24148d23b9f7e2'
+          cp internal/adapter/motionphoto/testdata/gainmap.jpg "$RUNNER_TEMP/raw-hdr/gainmap.jpg"
+      - name: Actual Immich RAW and HDR still preservation
+        env:
+          IO_PILOT_FIXTURES: ${{ runner.temp }}/raw-hdr
+        run: scripts/e2e-test.sh immich-optimizer:photo-pilot -v -run '^TestCandidateRawHDRStills$'
