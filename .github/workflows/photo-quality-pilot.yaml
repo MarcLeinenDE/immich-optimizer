@@ -1,4 +1,4 @@
-name: Candidate special media pilot
+name: Candidate motion and live-photo pilot
 
 on:
   push:
@@ -26,15 +26,5 @@ jobs:
           cache: false
       - name: Build existing optimizer image
         run: scripts/build-image.sh immich-optimizer:photo-pilot
-      - name: Focused policy unit tests
-        run: go test ./internal/adapter/processor ./cmd/optimizer -run 'Test(MotionPhotos|GainMapsSkip|LoadTasksMotionPhotosPolicy)' -count=1 -v
-      - name: Fetch verified positive control
-        run: |
-          set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/engine-fixtures"
-          curl --fail --location --retry 2 --max-time 180 https://raw.githubusercontent.com/immich-app/test-assets/2228520c31c6cbc8df69698e129e308b9fc59c96/albums/text/book-beside-flowers.jpg -o "$RUNNER_TEMP/engine-fixtures/book.jpg"
-          test "$(git hash-object "$RUNNER_TEMP/engine-fixtures/book.jpg")" = c5ec7f83cd095a9fcef2b0747752f2f109110d7a
-      - name: Actual Immich special media candidate test
-        env:
-          IO_PILOT_FIXTURES: ${{ runner.temp }}/engine-fixtures
-        run: scripts/e2e-test.sh immich-optimizer:photo-pilot -v -run '^TestCandidateSpecialMedia(OrdinaryJPEG)?$'
+      - name: Actual Immich motion policy and Apple pair pilot
+        run: scripts/e2e-test.sh immich-optimizer:photo-pilot -v -run '^TestCandidate(AndroidDropMotion|AppleLivePair)
