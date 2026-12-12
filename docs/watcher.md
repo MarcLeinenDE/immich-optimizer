@@ -43,6 +43,10 @@ Files are handled as described in [Tasks](tasks.md#how-a-file-is-handled). Each 
 - **After a successful upload the source file is deleted** from the watch folder. Use a one-way sync into it.
 - **A file that cannot be converted or uploaded** is moved to the [undone folder](undone.md). If that fails too (for example the disk is full), it stays in the watch folder.
 
+## Protecting an external original library
+
+Keep the external original archive separate from the watch and undone folders. Mount the archive read-only in Immich and do not mount it, including any writable alias or overlapping directory, into the optimizer's watch or undone paths. Only copy files into the disposable ingestion folder. Watcher mode removes a successfully uploaded source file and can move a failed source to undone; it is not an external-library scanner, and a read-only mount alone is not a guarantee against changes to Immich's asset records. The library mode's external-library exclusion does not protect a misconfigured watcher folder.
+
 ## Importing a folder of files
 
 Watcher mode is a good fit when you have photos and videos as plain files, in a folder structure of your own (an old archive, a camera card, a disk you are clearing), and want them **converted and uploaded in one step**.

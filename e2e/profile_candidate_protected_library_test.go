@@ -194,4 +194,53 @@ func TestCandidateProtectedLibrary(t *testing.T) {
 		t.Fatal("control source changed")
 	}
 	t.Logf("B5_CONTROL input=%d stored=%d old=%s new=%s", len(controlBytes), len(stored), ordinary.ID, replacement)
+
+	// Deliberately inconsistent recovery provenance, only in this isolated
+	// test server. A managed replacement must never authorize retirement of
+	// the external original, even if its marker claims verification.
+	var items []struct {
+		Key string `json:"key"`
+		Value map[string]any `json:"value"`
+	}
+	must(t, u.key, http.MethodGet, "/assets/"+replacement+"/metadata", nil, &items)
+	var rawMarker map[string]any
+	for _, item := range items {
+		if item.Key == "immich-optimizer" {
+			rawMarker = item.Value
+		}
+	}
+	if rawMarker == nil {
+		t.Fatal("managed replacement has no raw provenance")
+	}
+	rawMarker["library"] = map[string]any{"replaces": protected.ID, "state": "verified"}
+	must(t, u.key, http.MethodPut, "/assets/"+replacement+"/metadata", map[string]any{
+		"items": []map[string]any{{"key": "immich-optimizer", "value": rawMarker}},
+	}, nil)
+	injected := u.marker(t, replacement)
+	if injected["library.replaces"] != protected.ID || injected["library.state"] != "verified" {
+		t.Fatal("recovery fixture was not persisted")
+	}
+	// A fresh journal forces a full discovery pass, including the unfinished
+	// replacement. This does not rely on an old audit cursor.
+	logDir = sharedDir(t)
+	recoveryAudit := run()
+	check("recovery", 2)
+	if u.asset(t, replacement).IsTrashed ||
+		!bytes.Equal(retirementOriginal(t, u, immichURL, replacement), stored) {
+		t.Fatal("managed recovery copy changed or was removed")
+	}
+	pending := u.marker(t, replacement)
+	if pending == nil || pending["library.state"] != "verified" ||
+		pending["library.replaces"] != protected.ID {
+		t.Fatal("inconsistent recovery was falsely completed")
+	}
+	eventually(t, time.Minute, "managed inconsistent recovery marked for review", func() bool {
+		return contains(u.tags(t, replacement), "immich-optimizer/review")
+	})
+	for _, event := range events(recoveryAudit, protected.ID) {
+		if event == "finalized" {
+			t.Fatal("external original was falsely retired by recovery")
+		}
+	}
+	t.Logf("B5_RECOVERY external=%s managed=%s both_retained=true state=verified review=true", protected.ID, replacement)
 }
