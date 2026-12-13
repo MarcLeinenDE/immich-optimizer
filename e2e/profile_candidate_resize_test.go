@@ -5,7 +5,7 @@ package e2e
 import (
 	"bytes"
 	"encoding/base64"
-	"encoding/json
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"os"
@@ -132,11 +132,10 @@ func TestCandidateQ80ResizeServer(t *testing.T) {
 	patchMeans := func(name string) []byte {
 		t.Helper()
 		var result []byte
-		for _, y := range []int{25,75} {
-			for _, x := range []int{25,75} {
+		for _, y := range []int{25, 75} {
+			for _, x := range []int{25, 75} {
 				// Normalize sizes first to sample corresponding image regions.
-				out := run("sh", "-c", "magick \"$1\" -profile /work/srgb.icc -resize 100x100! -crop \"8x8+$2+$3\" +repage -scale 1x1! -depth 8 rgb:\"$4\"", "patch", "/work/"+name, fmt.Sprint(x-4), fmt.Sprint(y-4), "/work/patch.rgb")
-				_ = out
+				run("sh", "-c", "magick \"$1\" -profile /work/srgb.icc -resize 100x100! -crop \"8x8+$2+$3\" +repage -scale 1x1! -depth 8 rgb:\"$4\"", "patch", "/work/"+name, fmt.Sprint(x-4), fmt.Sprint(y-4), "/work/patch.rgb")
 				p := read("patch.rgb")
 				if len(p) != 3 {
 					t.Fatalf("invalid RGB patch length %d", len(p))

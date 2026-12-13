@@ -24,6 +24,8 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
+      - name: Compile E2E tests before expensive media checks
+        run: go test -tags e2e -c -o "$RUNNER_TEMP/photo-pilot-e2e.test" ./e2e
       - name: Build existing optimizer image
         run: scripts/build-image.sh immich-optimizer:photo-pilot
       - name: Isolated Q80 resize and metadata candidate checks
