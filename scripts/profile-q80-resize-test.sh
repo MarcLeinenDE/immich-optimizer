@@ -30,7 +30,7 @@ fixture 4032x3024 small.jpg
 fixture 4000x4000 exact-cap.jpg
 # Synthetic smartphone-style exposure and lens metadata (not a real handset).
 cp tagged.jpg phone.jpg
-exiftool -overwrite_original '-ExposureTime=1/125' '-FNumber=1.8' '-ISO=125' '-ExposureProgram#=2' '-ExposureCompensation=-0.3' '-MeteringMode#=5' '-Flash#=16' '-FocalLength=5.4' '-FocalLengthIn35mmFormat=24' '-ExposureMode#=0' '-WhiteBalance#=0' '-SceneCaptureType#=0' '-LensMake=PilotLens' '-LensModel=Pilot 5.4mm f/1.8' phone.jpg
+exiftool -overwrite_original '-ExifIFD:ExposureTime=1/125' '-ExifIFD:FNumber=1.8' '-ExifIFD:ISO=125' '-ExifIFD:ExposureProgram#=2' '-ExifIFD:ExposureCompensation=-0.3' '-ExifIFD:MeteringMode#=5' '-ExifIFD:Flash#=16' '-ExifIFD:FocalLength=5.4' '-ExifIFD:FocalLengthIn35mmFormat=24' '-ExifIFD:ExposureMode#=0' '-ExifIFD:WhiteBalance#=0' '-ExifIFD:SceneCaptureType#=0' '-ExifIFD:LensMake=PilotLens' '-ExifIFD:LensModel=Pilot 5.4mm f/1.8' phone.jpg
 # Aggressively compressed JPEG, intended to exercise the strict size gate.
 ffmpeg -hide_banner -nostdin -v error -filter_threads 2 -f lavfi \
   -i 'testsrc2=size=640x480:rate=1,noise=alls=90:allf=u:all_seed=42' \
@@ -225,13 +225,19 @@ for name in small exact-cap tiny small-rotated small-icc; do
 done
 # Non-vacuous independent metadata readback for the synthetic phone tags.
 phone_pass=0
+printf 'Q80_FIXTURE_KEYS phone '
+keys phone.jpg
+# Show unexpected newly introduced keys only, never raw metadata values.
+# Group-qualified fixture writes avoid ambiguous ExifTool destinations.
+jq -nc --argjson before "$(keys tagged.jpg)" --argjson after "$(keys phone.jpg)" \
+  --argjson reviewed '["ExifIFD:ExposureTime","ExifIFD:FNumber","ExifIFD:ISO","ExifIFD:ExposureProgram","ExifIFD:ExposureCompensation","ExifIFD:MeteringMode","ExifIFD:Flash","ExifIFD:FocalLength","ExifIFD:FocalLengthIn35mmFormat","ExifIFD:ExposureMode","ExifIFD:WhiteBalance","ExifIFD:SceneCaptureType","ExifIFD:LensMake","ExifIFD:LensModel"]' '$after - $before - $reviewed' | sed 's/^/Q80_PHONE_EXTRA_KEYS /'
 phone_tags() {
   exiftool -j -G1 -n -s -ExifIFD:ExposureTime -ExifIFD:FNumber -ExifIFD:ISO -ExifIFD:ExposureProgram -ExifIFD:ExposureCompensation -ExifIFD:MeteringMode -ExifIFD:Flash -ExifIFD:FocalLength -ExifIFD:FocalLengthIn35mmFormat -ExifIFD:ExposureMode -ExifIFD:WhiteBalance -ExifIFD:SceneCaptureType -ExifIFD:LensMake -ExifIFD:LensModel "$1" |
-    jq -ce '.[0] | del(.SourceFile) | select(length == 14)'
+    jq -cSe '.[0] | del(.SourceFile) | select(length == 14)'
 }
-if sh "$here/profile-q80-resize.sh" phone.jpg phone.jxl > phone.log 2>&1 &&
+if phone_tags phone.jpg > phone.src.json &&
+  sh "$here/profile-q80-resize.sh" phone.jpg phone.jxl > phone.log 2>&1 &&
   [ -s phone.jxl ] &&
-  phone_tags phone.jpg > phone.src.json &&
   phone_tags phone.jxl > phone.out.json &&
   cmp phone.src.json phone.out.json; then
   phone_pass=1
@@ -240,7 +246,7 @@ else
   failed=$((failed+1))
   echo "Q80_PHONE_METADATA_FAIL"
 fi
-cat phone.log
+[ ! -f phone.log ] || cat phone.log
 sha256sum -c sources.sha256
 echo "Q80_RESIZE_PILOT_SUMMARY positive=$positive fallback=$fallback orientation=$oriented icc=$icc_pass native=$native phone=$phone_pass failed=$failed"
 [ "$failed" -eq 0 ] && [ "$positive" -eq 2 ] && [ "$fallback" -eq 9 ] && [ "$oriented" -eq 8 ] && [ "$icc_pass" -eq 2 ] && [ "$native" -eq 5 ] && [ "$phone_pass" -eq 1 ]

@@ -102,7 +102,7 @@ func TestCandidateQ80ResizeServer(t *testing.T) {
 		}
 	}
 	copyTagged("phone.jpg")
-	run("exiftool", "-overwrite_original", "-ExposureTime=1/125", "-FNumber=1.8", "-ISO=125", "-ExposureProgram#=2", "-ExposureCompensation=-0.3", "-MeteringMode#=5", "-Flash#=16", "-FocalLength=5.4", "-FocalLengthIn35mmFormat=24", "-ExposureMode#=0", "-WhiteBalance#=0", "-SceneCaptureType#=0", "-LensMake=PilotLens", "-LensModel=Pilot 5.4mm f/1.8", "/work/phone.jpg")
+	run("exiftool", "-overwrite_original", "-ExifIFD:ExposureTime=1/125", "-ExifIFD:FNumber=1.8", "-ExifIFD:ISO=125", "-ExifIFD:ExposureProgram#=2", "-ExifIFD:ExposureCompensation=-0.3", "-ExifIFD:MeteringMode#=5", "-ExifIFD:Flash#=16", "-ExifIFD:FocalLength=5.4", "-ExifIFD:FocalLengthIn35mmFormat=24", "-ExifIFD:ExposureMode#=0", "-ExifIFD:WhiteBalance#=0", "-ExifIFD:SceneCaptureType#=0", "-ExifIFD:LensMake=PilotLens", "-ExifIFD:LensModel=Pilot 5.4mm f/1.8", "/work/phone.jpg")
 	run("ffmpeg", "-hide_banner", "-nostdin", "-v", "error", "-filter_threads", "2",
 		"-f", "lavfi", "-i", "testsrc2=size=640x480:rate=1,noise=alls=90:allf=u:all_seed=42",
 		"-frames:v", "1", "-c:v", "mjpeg", "-q:v", "31", "-pix_fmt", "yuvj420p", "-threads", "1", "/work/no-gain.jpg")
