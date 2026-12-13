@@ -1,0 +1,169 @@
+//go:build e2e
+
+package e2e
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"math"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+)
+
+// Compare the two bounded test-only profiles on the same real A/V control.
+// The original phone clip with extra streams and the HDR fixture remain protected.
+func TestCandidateVideoBounds(t *testing.T) {
+	dir := os.Getenv("IO_PILOT_FIXTURES")
+	if dir == "" {
+		t.Fatal("set IO_PILOT_FIXTURES to verified public media")
+	}
+	work := sharedDir(t)
+	run := func(tool string, args ...string) []byte {
+		t.Helper()
+		cmd := []string{"run", "--rm", "--network", "none", "--cpus=4", "--memory=8g",
+			"-v", dir+":/fixtures:ro", "-v", work+":/work", "--entrypoint", tool, image}
+		out, err := exec.Command("docker", append(cmd, args...)...).CombinedOutput()
+		if err != nil {
+			t.Fatalf("%s: %v: %s", tool, err, out)
+		}
+		return out
+	}
+	run("ffmpeg", "-v", "error", "-nostdin", "-i", "/fixtures/waterfall.mp4",
+		"-map", "0:v:0", "-map", "0:a?", "-c", "copy", "/work/control.mp4")
+	control := filepath.Join(work, "control.mp4")
+	// The only profile difference is the long/short bound. The exact old
+	// filter must exist before replacement; no silent identical comparison.
+	filter1080 := "scale=w='min(iw,if(gte(iw,ih),1920,1080))':h='min(ih,if(gte(iw,ih),1080,1920))'"
+	filter1440 := "scale=w='min(iw,if(gte(iw,ih),2560,1440))':h='min(ih,if(gte(iw,ih),1440,2560))'"
+	if strings.Count(candidatePilotTasks, filter1080) != 1 {
+		t.Fatal("1080p pilot filter changed")
+	}
+	tasks1440 := strings.Replace(candidatePilotTasks, filter1080, filter1440, 1)
+	saved := httpc
+	httpc = &http.Client{Timeout: 8*time.Minute}
+	defer func() { httpc = saved }()
+	p1080 := candidatePilotProxy(t, candidatePilotTasks)
+	p1440 := candidatePilotProxy(t, tasks1440)
+	read := func(path string) []byte {
+		t.Helper()
+		b, err := os.ReadFile(path)
+		if err != nil { t.Fatal(err) }
+		return b
+	}
+	type stream struct {
+		Width int `json:"width"`
+		Height int `json:"height"`
+		Codec string `json:"codec_name"`
+		Pix string `json:"pix_fmt"`
+		Transfer string `json:"color_transfer"`
+		Primaries string `json:"color_primaries"`
+		Space string `json:"color_space"`
+	}
+	probe := func(name string) stream {
+		t.Helper()
+		out := run("ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
+			"stream=width,height,codec_name,pix_fmt,color_transfer,color_primaries,color_space", "-of", "json", "/work/"+name)
+		var v struct { Streams []stream `json:"streams"` }
+		if err := json.Unmarshal(out, &v); err != nil || len(v.Streams)!=1 {
+			t.Fatalf("video probe: %v %s", err, out)
+		}
+		return v.Streams[0]
+	}
+	pts := func(name string) []float64 {
+		t.Helper()
+		out := run("ffprobe", "-v", "error", "-select_streams", "v:0", "-show_frames", "-show_entries",
+			"frame=best_effort_timestamp_time", "-of", "csv=p=0", "/work/"+name)
+		var result []float64
+		for _, line := range strings.Split(string(out), "\n") {
+			first := strings.TrimSpace(strings.SplitN(line,",",2)[0])
+			if first == "" { continue }
+			x, err := strconv.ParseFloat(first,64)
+			if err != nil || math.IsNaN(x) || math.IsInf(x,0) { t.Fatalf("invalid PTS: %q", first) }
+			result=append(result,x)
+		}
+		if len(result)==0 { t.Fatal("no frame timestamps") }
+		return result
+	}
+	original := read(control)
+	refPTS := pts("control.mp4")
+	sourceProbe := candidatePlaybackProbe(t, control)
+	source := probe("control.mp4")
+	if source.Transfer!="bt709" || source.Primaries!="bt709" || source.Space!="bt709" {
+		t.Fatal("control not the expected SDR source")
+	}
+	duration, err := strconv.ParseFloat(sourceProbe.Format.Duration,64)
+	if err!=nil || duration<=0 { t.Fatal("invalid source duration") }
+	direct := newUser(t)
+	status, body := direct.upload(t, immichURL, control, "control.mp4", nil)
+	if status!=http.StatusCreated || body["id"]=="" { t.Fatalf("baseline upload: %d %v",status,body) }
+	directID:=body["id"]
+	direct.waitReady(t,directID)
+	if !bytes.Equal(retirementOriginal(t,direct,immichURL,directID),original) { t.Fatal("baseline differs") }
+	want:=direct.videoFacts(t,directID)
+	sizes:=map[int]int{}
+	for _, tc:=range []struct{ bound,w,h int; endpoint string }{{1080,1080,1920,p1080},{1440,1440,2560,p1440}} {
+		t.Run(fmt.Sprint(tc.bound),func(t *testing.T){
+			u:=newUser(t)
+			status, body:=u.upload(t,tc.endpoint,control,"control.mp4",nil)
+			if status!=http.StatusCreated || body["id"]=="" { t.Fatalf("upload: %d %v",status,body) }
+			id:=body["id"]
+			a:=u.waitReady(t,id)
+			stored:=retirementOriginal(t,u,immichURL,id)
+			m:=u.marker(t,id)
+			if len(stored)>=len(original)||m==nil||m["original.sha1"]!=fileSHA1(t,control)||a.IsTrashed||len(u.live(t))!=1 {
+				t.Fatal("expected actual smaller single candidate with provenance")
+			}
+			name:=fmt.Sprintf("stored-%d.mp4",tc.bound)
+			local:=filepath.Join(work,name)
+			if err:=os.WriteFile(local,stored,0o644);err!=nil { t.Fatal(err) }
+			if a.Checksum!=sha1Base64(t,local)||m["latest.sha1"]!=fileSHA1(t,local) { t.Fatal("stored checksum mismatch") }
+			v:=probe(name)
+			if v.Width!=tc.w||v.Height!=tc.h||v.Codec!="hevc"||v.Pix!="yuv420p"||
+				v.Transfer!="bt709"||v.Primaries!="bt709"||v.Space!="bt709" {
+				t.Fatalf("stored geometry/codec/color: %+v",v)
+			}
+			actual:=pts(name)
+			if len(actual)!=len(refPTS) { t.Fatalf("frames %d vs %d",len(actual),len(refPTS)) }
+			for i,p:=range actual { if math.Abs((p-actual[0])-(refPTS[i]-refPTS[0]))>0.005 { t.Fatalf("PTS drift at frame %d",i) } }
+			got:=u.videoFacts(t,id)
+			if want.Exif.DateTimeOriginal!=got.Exif.DateTimeOriginal||want.LocalDateTime!=got.LocalDateTime||
+				want.FileCreatedAt!=got.FileCreatedAt||ptr(want.Exif.TimeZone)!=ptr(got.Exif.TimeZone)||
+				!near(want.Exif.Latitude,got.Exif.Latitude)||!near(want.Exif.Longitude,got.Exif.Longitude)||
+				ptr(want.Exif.Make)!=ptr(got.Exif.Make)||ptr(want.Exif.Model)!=ptr(got.Exif.Model) {
+				t.Error("baseline metadata differs")
+			}
+			candidateDecode(t,local,true)
+			candidatePlayback(t,u,id,fmt.Sprint(tc.bound),stored,sourceProbe)
+			status, body=u.upload(t,tc.endpoint,control,"control.mp4",nil)
+			if status!=http.StatusOK||body["id"]!=id||len(u.live(t))!=1 { t.Fatal("repeat upload not deduplicated") }
+			sizes[tc.bound]=len(stored)
+			t.Logf("B2_BOUND bound=%d bytes=%d->%d gbh=%.6f frames=%d pts=PASS playback=PASS duplicate=PASS",
+				tc.bound,len(original),len(stored),float64(len(stored))/1e9*3600/duration,len(actual))
+		})
+	}
+	if sizes[1080]>0 && sizes[1440]>0 { t.Logf("B2_COMPARE extra_1440_percent=%.3f",100*(float64(sizes[1440])/float64(sizes[1080])-1)) }
+	for _, name:=range []string{"waterfall.mp4","train.mov"} {
+		t.Run("protected-"+name,func(t *testing.T){
+			path:=filepath.Join(dir,name)
+			before:=read(path)
+			u:=newUser(t)
+			status,body:=u.upload(t,p1440,path,name,nil)
+			if status!=http.StatusCreated||body["id"]=="" { t.Fatalf("protected upload: %d %v",status,body) }
+			id:=body["id"]
+			a:=u.waitReady(t,id)
+			if !bytes.Equal(retirementOriginal(t,u,immichURL,id),before)||a.Checksum!=sha1Base64(t,path)||u.marker(t,id)!=nil||a.IsTrashed||len(u.live(t))!=1 {
+				t.Fatal("protected original changed")
+			}
+			if !bytes.Equal(read(path),before) { t.Fatal("reference changed") }
+			t.Logf("B2_PROTECTED case=%s bytes=%d exact_original=PASS",name,len(before))
+		})
+	}
+	if !bytes.Equal(read(control),original) { t.Fatal("control changed") }
+}

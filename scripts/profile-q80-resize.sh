@@ -48,16 +48,9 @@ if jq -e '.[0] | keys | any(startswith("ICC"))' "$work/source.json" >/dev/null; 
       "ICC_Profile:ICC_Profile","ICC_Profile:ProfileDescription","ICC_Profile:ProfileCopyright",
       "ICC_Profile:MediaWhitePoint","ICC_Profile:MediaBlackPoint","ICC_Profile:ChromaticAdaptation",
       "ICC_Profile:RedMatrixColumn","ICC_Profile:GreenMatrixColumn","ICC_Profile:BlueMatrixColumn",
-      "ICC_Profile:RedTRC","ICC_Profile:GreenTRC","ICC_Profile:BlueTRC",
-      "ICC_Profile:DeviceMfgDesc","ICC_Profile:DeviceModelDesc","ICC_Profile:Luminance",
-      "ICC_Profile:Technology","ICC_Profile:ViewingCondDesc"
+      "ICC_Profile:RedTRC","ICC_Profile:GreenTRC","ICC_Profile:BlueTRC"
     ] | length == 0) and
-    ($a | keys | map(select(startswith("ICC-meas:") or startswith("ICC-view:"))) - [
-      "ICC-meas:MeasurementBacking","ICC-meas:MeasurementFlare","ICC-meas:MeasurementGeometry",
-      "ICC-meas:MeasurementIlluminant","ICC-meas:MeasurementObserver",
-      "ICC-view:ViewingCondIlluminant","ICC-view:ViewingCondIlluminantType","ICC-view:ViewingCondSurround"
-    ] | length == 0) and
-    ($a | keys | all((startswith("ICC")|not) or startswith("ICC_Profile:") or startswith("ICC-header:") or startswith("ICC-chrm:") or startswith("ICC-meas:") or startswith("ICC-view:")))
+    ($a | keys | all((startswith("ICC")|not) or startswith("ICC_Profile:") or startswith("ICC-header:") or startswith("ICC-chrm:")))
   ' "$work/source.json" >/dev/null || reject unsupported_icc
   icc=1
 fi
