@@ -28,14 +28,38 @@ w=$(printf '%s' "$target" | cut -d x -f1)
 h=$(printf '%s' "$target" | cut -d x -f2)
 meta "$src" > "$work/source.json" || reject metadata_read
 # Deliberately narrow recognized tag set. No MakerNotes, embedded thumbnails,
-# ICC, GPano, unknown XMP/EXIF, IPTC, MPF, trailers or metadata warnings.
+# GPano, unknown XMP/EXIF, IPTC, MPF, trailers or metadata warnings.
+# ICC is admitted only by the separate, conservative RGB matrix-profile gate.
 # This is not a comprehensive JPEG feature detector. Motion/gain-map
 # protection in the surrounding optimizer task is independently required.
-jq -e '
+icc=0
+if jq -e '.[0] | keys | any(startswith("ICC"))' "$work/source.json" >/dev/null; then
+  exiftool -b -ICC_Profile "$src" > "$work/source.icc" || reject icc_read
+  size=$(stat -c %s "$work/source.icc")
+  [ "$size" -ge 132 ] && [ "$size" -le 262144 ] || reject unsupported_icc
+  header=$(od -An -tx1 -j12 -N12 "$work/source.icc" | tr -d '[:space:]')
+  magic=$(od -An -tx1 -j36 -N4 "$work/source.icc" | tr -d '[:space:]')
+  [ "$header" = 6d6e74725247422058595a20 ] && [ "$magic" = 61637370 ] || reject unsupported_icc
+  # Only display-class RGB/XYZ matrix + TRC profiles, no LUT/device-link paths.
+  jq -e '
+    .[0] as $a |
+    (["RedMatrixColumn","GreenMatrixColumn","BlueMatrixColumn","RedTRC","GreenTRC","BlueTRC","ICC_Profile"] |
+      all(. as $k | $a | has("ICC_Profile:"+$k))) and
+    ($a | keys | map(select(startswith("ICC_Profile:"))) - [
+      "ICC_Profile:ICC_Profile","ICC_Profile:ProfileDescription","ICC_Profile:ProfileCopyright",
+      "ICC_Profile:MediaWhitePoint","ICC_Profile:MediaBlackPoint","ICC_Profile:ChromaticAdaptation",
+      "ICC_Profile:RedMatrixColumn","ICC_Profile:GreenMatrixColumn","ICC_Profile:BlueMatrixColumn",
+      "ICC_Profile:RedTRC","ICC_Profile:GreenTRC","ICC_Profile:BlueTRC"
+    ] | length == 0) and
+    ($a | keys | all((startswith("ICC")|not) or startswith("ICC_Profile:") or startswith("ICC-header:") or startswith("ICC-chrm:")))
+  ' "$work/source.json" >/dev/null || reject unsupported_icc
+  icc=1
+fi
+jq -e --argjson icc "$icc" '
   type=="array" and length==1 and
   (.[0] | ((.["IFD0:Orientation"] // 1) as $o | [1,2,3,4,5,6,7,8] | index($o)!=null) and
-    ((.["ExifIFD:ColorSpace"] // 1)==1) and
-    ((keys - [
+    (((.["ExifIFD:ColorSpace"] // 1)==1) or ($icc==1 and .["ExifIFD:ColorSpace"]==65535)) and
+    ((keys | map(select(($icc==0) or (startswith("ICC")|not))) - [
       "SourceFile", "IFD0:Make", "IFD0:Model", "IFD0:Orientation",
       "IFD0:ImageWidth", "IFD0:ImageHeight", "IFD0:XResolution", "IFD0:YResolution",
       "IFD0:ResolutionUnit", "IFD0:YCbCrPositioning", "IFD0:ExifOffset",
@@ -74,13 +98,26 @@ case "$orientation" in
     target="$w"x"$h"
     ;;
 esac
-# Only the ICC-free, ordinary 8-bit JPEG subset is supported here.
+# Only the ordinary 8-bit JPEG subset is supported here.
 ffmpeg -hide_banner -nostdin -v error -xerror -filter_threads 2 -noautorotate \
   -i "$src" -vf "$filter,format=rgb24" -frames:v 1 -threads 1 "$work/resized.png"
 [ "$(dims "$work/resized.png")" = "$target" ] || reject png_geometry
 # A PNG without metadata otherwise produces a bare JXL codestream. Force
 # the box container before writing EXIF/XMP; do not suppress ExifTool errors.
-cjxl "$work/resized.png" "$work/candidate.jxl" --container=1 -q 80 -e 5 --num_threads=4
+input="$work/resized.png"
+if [ "$icc" -eq 1 ]; then
+  # The RGB resize must not silently convert to sRGB. Assign the original
+  # profile to the resized samples, then verify both bytes and samples.
+  magick "$input" +profile '*' -profile "$work/source.icc" -define png:color-type=2 -depth 8 "$work/profiled.png" || reject icc_attach
+  exiftool -b -ICC_Profile "$work/profiled.png" > "$work/attached.icc" || reject icc_attach
+  cmp "$work/source.icc" "$work/attached.icc" || reject icc_attach
+  magick "$input" -depth 8 rgb:"$work/before.rgb" || reject icc_pixels
+  magick "$work/profiled.png" -depth 8 rgb:"$work/after.rgb" || reject icc_pixels
+  [ "$(stat -c %s "$work/before.rgb")" -eq "$((w*h*3))" ] && cmp "$work/before.rgb" "$work/after.rgb" || reject icc_pixels
+  rm "$work/before.rgb" "$work/after.rgb"
+  input="$work/profiled.png"
+fi
+cjxl "$input" "$work/candidate.jxl" --container=1 -q 80 -e 5 --num_threads=4
 signature=$(od -An -tx1 -N12 "$work/candidate.jxl" | tr -d '[:space:]')
 [ "$signature" = 0000000c4a584c200d0a870a ] || reject jxl_container
 # Copy only specifically reviewed semantic fields; do not copy old geometry,
@@ -115,7 +152,15 @@ jq -e -s --argjson w "$w" --argjson h "$h" '
     "XMP-dc:Description", "XMP-xmp:Rating"
   ] | all(. as $k | ($a|has($k)|not) or ($a[$k]==$b[$k])))
 ' "$work/source.json" "$work/output.json" >/dev/null || reject metadata_mismatch
-djxl "$work/candidate.jxl" "$work/decoded.png" --num_threads=4
+if [ "$icc" -eq 1 ]; then
+  djxl "$work/candidate.jxl" "$work/decoded.png" --num_threads=4 --orig_icc_out="$work/original.icc" --icc_out="$work/decoded.icc" || reject icc_decode
+  cmp "$work/source.icc" "$work/original.icc" && cmp "$work/source.icc" "$work/decoded.icc" || reject icc_mismatch
+  exiftool -b -ICC_Profile "$work/decoded.png" > "$work/png.icc" || reject icc_decode
+  cmp "$work/source.icc" "$work/png.icc" || reject icc_mismatch
+  echo "Q80_ICC_PROFILE exact_original_and_decoded=PASS"
+else
+  djxl "$work/candidate.jxl" "$work/decoded.png" --num_threads=4
+fi
 [ "$(dims "$work/decoded.png")" = "$target" ] || reject jxl_geometry
 ffmpeg -hide_banner -nostdin -v error -xerror -threads 2 -i "$work/decoded.png" -f null -
 a=$(stat -c %s "$src")

@@ -40,6 +40,10 @@ exiftool -overwrite_original '-ICC_Profile<=srgb.icc' icc.jpg
 exiftool -b -ICC_Profile icc.jpg > check.icc
 cmp srgb.icc check.icc
 # Restore an explicit comment to exercise the conservative metadata gate.
+cp icc.jpg icc-protected.jpg
+exiftool -overwrite_original "-Comment=Unreviewed ICC comment" icc-protected.jpg
+cp tagged.jpg uncalibrated.jpg
+exiftool -overwrite_original -ColorSpace#=65535 uncalibrated.jpg
 cp tagged.jpg comment.jpg
 exiftool -overwrite_original '-Comment=Unreviewed JPEG comment' comment.jpg
 # Independent asymmetric color oracle for all eight EXIF orientations.
@@ -55,6 +59,15 @@ for o in 1 2 3 4 5 6 7 8; do
 done
 cp orientation-6.jpg asymmetric.jpg
 exiftool -overwrite_original -XResolution=72 -YResolution=144 asymmetric.jpg
+# Synthetic Display-P3 primaries and sRGB transfer, LittleCMS matrix profile.
+printf '%s' 'AAACSGxjbXMEQAAAbW50clJHQiBYWVogB+oADAANABEAMAAlYWNzcEFQUEwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAPbWAAEAAAAA0y1sY21zAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAALZGVzYwAAAQgAAAA0Y3BydAAAATwAAABMd3RwdAAAAYgAAAAUY2hhZAAAAZwAAAAsclhZWgAAAcgAAAAUYlhZWgAAAdwAAAAUZ1hZWgAAAfAAAAAUclRSQwAAAgQAAAAgZ1RSQwAAAgQAAAAgYlRSQwAAAgQAAAAgY2hybQAAAiQAAAAkbWx1YwAAAAAAAAABAAAADGVuVVMAAAAYAAAAHABSAEcAQgAgAGIAdQBpAGwAdAAtAGkAbm1sdWMAAAAAAAAAAQAAAAxlblVTAAAAMAAAABwATgBvACAAYwBvAHAAeQByAGkAZwBoAHQALAAgAHUAcwBlACAAZgByAGUAZQBsAHlYWVogAAAAAAAA9tYAAQAAAADTLXNmMzIAAAAAAAEMQgAABd7///MlAAAHkwAA/ZD///uh///9ogAAA9wAAMBuWFlaIAAAAAAAAIPfAAA9v////7tYWVogAAAAAAAAKDgAABELAADIuVhZWiAAAAAAAABKvwAAsTcAAAq5cGFyYQAAAAAAAwAAAAJmZgAA8qcAAA1ZAAAT0AAACltjaHJtAAAAAAADAAAAAK4UAABR7AAAQ9cAALCkAAAmZgAAD1w=' | base64 -d > p3.icc
+# Mid-saturation patches are sensitive to missing/wrong profile assignment.
+ffmpeg -hide_banner -nostdin -v error -filter_threads 2 -f lavfi \
+  -i 'color=c=0xc05030:size=6000x4000:rate=1,drawbox=x=3000:y=0:w=3000:h=2000:color=0x40b060:t=fill,drawbox=x=0:y=2000:w=3000:h=2000:color=0x5060b0:t=fill,drawbox=x=3000:y=2000:w=3000:h=2000:color=0xd0b050:t=fill,drawgrid=w=16:h=16:t=1:c=white@0.18' \
+  -frames:v 1 -c:v mjpeg -q:v 2 -pix_fmt yuvj444p -threads 1 p3.jpg
+exiftool -overwrite_original -Comment= '-ICC_Profile<=p3.icc' -ColorSpace#=65535 p3.jpg
+exiftool -b -ICC_Profile p3.jpg > check-p3.icc
+cmp p3.icc check-p3.icc
 sha256sum ./*.jpg > sources.sha256
 keys() {
   # Only synthetic fixtures; log tag names, not values or raw EXIF.
@@ -77,7 +90,7 @@ for name in tagged portrait; do
   fi
   cat "$name.log"
 done
-for name in small rotated panorama unknown icc comment asymmetric; do
+for name in small rotated panorama unknown icc-protected uncalibrated comment asymmetric; do
   printf 'Q80_FIXTURE_KEYS %s ' "$name"
   keys "$name.jpg"
   reason=unsupported_metadata
@@ -138,6 +151,34 @@ for o in 1 2 3 4 5 6 7 8; do
   fi
   cat "$name.log"
 done
+# Independent color-managed comparison: average patches in sRGB after
+# converting both the input JPEG and decoded PNG through LittleCMS.
+patches() {
+  w=$2; h=$3
+  for y in "$((h/4))" "$((3*h/4))"; do
+    for x in "$((w/4))" "$((3*w/4))"; do
+      magick "$1" -crop "64x64+$x+$y" +repage -profile srgb.icc -scale '1x1!' -depth 8 rgb:- | od -An -tu1
+    done
+  done
+}
+icc_pass=0
+for name in icc p3; do
+  profile=srgb.icc
+  [ "$name" != p3 ] || profile=p3.icc
+  if sh "$here/profile-q80-resize.sh" "$name.jpg" "$name.jxl" > "$name.log" 2>&1 &&
+    djxl "$name.jxl" "$name.png" --num_threads=4 --orig_icc_out="$name.orig.icc" --icc_out="$name.dec.icc" &&
+    cmp "$profile" "$name.orig.icc" && cmp "$profile" "$name.dec.icc" &&
+    patches "$name.jpg" 6000 4000 > "$name.src.rgb" &&
+    patches "$name.png" 4898 3265 > "$name.out.rgb" &&
+    paste "$name.src.rgb" "$name.out.rgb" | awk 'NF!=6 {bad=1} {for(i=1;i<=3;i++){d=$i-$(i+3); if(d<0)d=-d; if(d>25)bad=1; if(d>max)max=d}} END {print "Q80_ICC_PATCH_MAX_DELTA",max+0; exit (NR!=4 || bad)}'; then
+    icc_pass=$((icc_pass+1))
+    echo "Q80_ICC_PASS $name"
+  else
+    failed=$((failed+1))
+    echo "Q80_ICC_FAIL $name"
+  fi
+  cat "$name.log"
+done
 sha256sum -c sources.sha256
-echo "Q80_RESIZE_PILOT_SUMMARY positive=$positive fallback=$fallback orientation=$oriented failed=$failed"
-[ "$failed" -eq 0 ] && [ "$positive" -eq 2 ] && [ "$fallback" -eq 7 ] && [ "$oriented" -eq 8 ]
+echo "Q80_RESIZE_PILOT_SUMMARY positive=$positive fallback=$fallback orientation=$oriented icc=$icc_pass failed=$failed"
+[ "$failed" -eq 0 ] && [ "$positive" -eq 2 ] && [ "$fallback" -eq 8 ] && [ "$oriented" -eq 8 ] && [ "$icc_pass" -eq 2 ]
