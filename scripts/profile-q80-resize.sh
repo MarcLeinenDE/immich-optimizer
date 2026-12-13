@@ -1,5 +1,5 @@
 #!/bin/sh
-# Experimental high-resolution JPEG task. Never deploy this research gate.
+# Experimental JPEG task with a 16 MP ceiling. Never deploy this research gate.
 # Exit nonzero -> the optimizer must try the explicit untouched JPEG fallback.
 set -eu
 [ "$#" -eq 2 ] || exit 2
@@ -23,7 +23,6 @@ geometry=$(dims "$src")
 sw=$(printf '%s' "$geometry" | cut -d x -f1)
 sh=$(printf '%s' "$geometry" | cut -d x -f2)
 target=$(sh "$here/profile-photo-16mp-geometry.sh" "$sw" "$sh") || reject geometry
-[ "$target" != "$geometry" ] || reject below_cap
 w=$(printf '%s' "$target" | cut -d x -f1)
 h=$(printf '%s' "$target" | cut -d x -f2)
 meta "$src" > "$work/source.json" || reject metadata_read
@@ -78,7 +77,11 @@ jq -e --argjson icc "$icc" '
 # combine the transforms with decoder autorotation. The geometry/metadata
 # checks below use the displayed axes, not the original stored axes.
 orientation=$(jq -er '.[0]["IFD0:Orientation"] // 1' "$work/source.json")
-filter="scale=$w:$h:flags=lanczos,format=rgb24"
+if [ "$target" = "$geometry" ]; then
+  filter="format=rgb24"
+else
+  filter="scale=$w:$h:flags=lanczos,format=rgb24"
+fi
 case "$orientation" in
   1) ;;
   2) filter="$filter,hflip" ;;

@@ -55,6 +55,9 @@ func TestCandidateQ80ResizeServer(t *testing.T) {
 		"-XMP-dc:Description=Resize pilot description", "-XMP-xmp:Rating=4", "/work/tagged.jpg")
 	fixture("portrait.jpg", "4000x6000")
 	fixture("small.jpg", "4032x3024")
+	fixture("small-protected.jpg", "4032x3024")
+	run("exiftool", "-overwrite_original", "-Comment=Unreviewed small image comment", "/work/small-protected.jpg")
+	fixture("exact-cap.jpg", "4000x4000")
 	tagged, err := os.ReadFile(filepath.Join(work, "tagged.jpg"))
 	if err != nil {
 		t.Fatal(err)
@@ -175,7 +178,9 @@ func TestCandidateQ80ResizeServer(t *testing.T) {
 	}{
 		{"tagged.jpg", true, 4898, 3265},
 		{"portrait.jpg", true, 3265, 4898},
-		{"small.jpg", false, 4032, 3024},
+		{"small.jpg", true, 4032, 3024},
+		{"exact-cap.jpg", true, 4000, 4000},
+		{"small-protected.jpg", false, 4032, 3024},
 		{"rotated.jpg", true, 3265, 4898},
 		{"rotated-protected.jpg", false, 0, 0},
 		{"icc.jpg", true, 4898, 3265},

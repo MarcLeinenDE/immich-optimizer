@@ -27,6 +27,12 @@ exiftool -overwrite_original -Make=PilotCamera -Model=PilotModel \
   '-XMP-dc:Description=Resize pilot description' -XMP-xmp:Rating=4 tagged.jpg
 fixture 4000x6000 portrait.jpg
 fixture 4032x3024 small.jpg
+fixture 4000x4000 exact-cap.jpg
+fixture 1200x800 tiny.jpg
+cp small.jpg small-rotated.jpg
+exiftool -overwrite_original -Orientation#=6 small-rotated.jpg
+cp small.jpg small-protected.jpg
+exiftool -overwrite_original "-Comment=Unreviewed small image comment" small-protected.jpg
 cp tagged.jpg rotated.jpg
 exiftool -overwrite_original -Orientation#=6 "-Comment=Unreviewed rotated image comment" rotated.jpg
 cp tagged.jpg panorama.jpg
@@ -39,6 +45,8 @@ cp tagged.jpg icc.jpg
 exiftool -overwrite_original '-ICC_Profile<=srgb.icc' icc.jpg
 exiftool -b -ICC_Profile icc.jpg > check.icc
 cmp srgb.icc check.icc
+cp small.jpg small-icc.jpg
+exiftool -overwrite_original '-ICC_Profile<=srgb.icc' -ColorSpace#=1 small-icc.jpg
 # Restore an explicit comment to exercise the conservative metadata gate.
 cp icc.jpg icc-protected.jpg
 exiftool -overwrite_original "-Comment=Unreviewed ICC comment" icc-protected.jpg
@@ -90,11 +98,10 @@ for name in tagged portrait; do
   fi
   cat "$name.log"
 done
-for name in small rotated panorama unknown icc-protected uncalibrated comment asymmetric; do
+for name in small-protected rotated panorama unknown icc-protected uncalibrated comment asymmetric; do
   printf 'Q80_FIXTURE_KEYS %s ' "$name"
   keys "$name.jpg"
   reason=unsupported_metadata
-  [ "$name" != small ] || reason=below_cap
   [ "$name" != asymmetric ] || reason=asymmetric_resolution
   if sh "$here/profile-q80-resize.sh" "$name.jpg" "$name.jxl" > "$name.log" 2>&1; then
     failed=$((failed+1))
@@ -180,6 +187,30 @@ for name in icc p3; do
   fi
   cat "$name.log"
 done
+# Ordinary photos at or below 16 MP must retain their pixel dimensions
+# (apart from the displayed-axis swap when normalizing EXIF orientation).
+native=0
+for name in small exact-cap tiny small-rotated small-icc; do
+  case "$name" in
+    small|small-icc) expected=4032x3024 ;;
+    exact-cap) expected=4000x4000 ;;
+    tiny) expected=1200x800 ;;
+    small-rotated) expected=3024x4032 ;;
+  esac
+  if sh "$here/profile-q80-resize.sh" "$name.jpg" "$name.jxl" > "$name.log" 2>&1 &&
+    [ -s "$name.jxl" ] &&
+    djxl "$name.jxl" "$name.png" --num_threads=4 &&
+    [ "$(ffprobe -v error -select_streams v:0 -show_entries stream=width,height -of csv=p=0:s=x "$name.png")" = "$expected" ] &&
+    [ "$(exiftool -n -s3 -Orientation "$name.jxl")" = 1 ] &&
+    [ "$(stat -c %s "$name.jxl")" -lt "$(stat -c %s "$name.jpg")" ]; then
+    native=$((native+1))
+    echo "Q80_NATIVE_SIZE_PASS case=$name geometry=$expected"
+  else
+    failed=$((failed+1))
+    echo "Q80_NATIVE_SIZE_FAIL case=$name expected=$expected"
+  fi
+  cat "$name.log"
+done
 sha256sum -c sources.sha256
-echo "Q80_RESIZE_PILOT_SUMMARY positive=$positive fallback=$fallback orientation=$oriented icc=$icc_pass failed=$failed"
-[ "$failed" -eq 0 ] && [ "$positive" -eq 2 ] && [ "$fallback" -eq 8 ] && [ "$oriented" -eq 8 ] && [ "$icc_pass" -eq 2 ]
+echo "Q80_RESIZE_PILOT_SUMMARY positive=$positive fallback=$fallback orientation=$oriented icc=$icc_pass native=$native failed=$failed"
+[ "$failed" -eq 0 ] && [ "$positive" -eq 2 ] && [ "$fallback" -eq 8 ] && [ "$oriented" -eq 8 ] && [ "$icc_pass" -eq 2 ] && [ "$native" -eq 5 ]
