@@ -39,7 +39,18 @@ trial() {
   if sh "$here/profile-q80-resize.sh" "$src" "$out" > "$log" 2>&1; then
     cat "$log"
     [[ -s "$out" && "$(size "$out")" -lt "$(size "$src")" ]]
-    djxl "$out" "$work/$name-decoded.png" --num_threads=4
+    # Independent ICC readback on actual photographic sources, when tagged.
+    exiftool -b -ICC_Profile "$src" > "$work/$name-source.icc"
+    if [[ -s "$work/$name-source.icc" ]]; then
+      djxl "$out" "$work/$name-decoded.png" --num_threads=4 --orig_icc_out="$work/$name-original.icc" --icc_out="$work/$name-output.icc"
+      exiftool -b -ICC_Profile "$work/$name-decoded.png" > "$work/$name-png.icc"
+      for profile in original output png; do
+        cmp "$work/$name-source.icc" "$work/$name-$profile.icc"
+      done
+      echo "REAL_Q80_ICC case=$name exact_profile_roundtrip=PASS"
+    else
+      djxl "$out" "$work/$name-decoded.png" --num_threads=4
+    fi
     render "$src" "$work/$name-reference.png"
     render "$work/$name-decoded.png" "$work/$name-managed.png"
     IFS=x read -r sw sh < <(dims "$work/$name-reference.png")
@@ -68,6 +79,11 @@ trial() {
       *) echo "REAL_Q80_UNEXPECTED_FAILURE case=$name reason=$reason"; exit 1 ;;
     esac
     echo "REAL_Q80_KEEP case=$name kind=$kind reason=$reason"
+    if [[ "$name" == book-original && "$reason" == unsupported_icc ]]; then
+      # Public fixture only: diagnose remaining structural/profile-class guard.
+      exiftool -b -ICC_Profile "$src" > "$work/book-source.icc"
+      echo "REAL_Q80_BOOK_ICC size=$(size "$work/book-source.icc") header=$(od -An -tx1 -j12 -N12 "$work/book-source.icc" | tr -d '[:space:]')"
+    fi
     if [[ "$kind" == original ]]; then original_keep=$((original_keep+1)); else derived_keep=$((derived_keep+1)); fi
   fi
   printf '%s\n' "$before" | sha256sum -c -
