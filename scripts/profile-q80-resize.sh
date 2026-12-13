@@ -117,7 +117,15 @@ if [ "$icc" -eq 1 ]; then
   rm "$work/before.rgb" "$work/after.rgb"
   input="$work/profiled.png"
 fi
-cjxl "$input" "$work/candidate.jxl" --container=1 -q 80 -e 5 --num_threads=4
+if [ "$icc" -eq 1 ]; then
+  # libjxl 0.11.2 may substitute a generated ICC for a representable
+  # matrix profile in the default XYB path. Select original-profile
+  # encoding for this subset only. Q80 remains lossy; this is a distinct
+  # encoder mode and must pass the same size and color checks.
+  cjxl "$input" "$work/candidate.jxl" --container=1 -q 80 -e 5 --num_threads=4 --disable_perceptual_optimizations
+else
+  cjxl "$input" "$work/candidate.jxl" --container=1 -q 80 -e 5 --num_threads=4
+fi
 signature=$(od -An -tx1 -N12 "$work/candidate.jxl" | tr -d '[:space:]')
 [ "$signature" = 0000000c4a584c200d0a870a ] || reject jxl_container
 # Copy only specifically reviewed semantic fields; do not copy old geometry,
@@ -154,9 +162,15 @@ jq -e -s --argjson w "$w" --argjson h "$h" '
 ' "$work/source.json" "$work/output.json" >/dev/null || reject metadata_mismatch
 if [ "$icc" -eq 1 ]; then
   djxl "$work/candidate.jxl" "$work/decoded.png" --num_threads=4 --orig_icc_out="$work/original.icc" --icc_out="$work/decoded.icc" || reject icc_decode
-  cmp "$work/source.icc" "$work/original.icc" && cmp "$work/source.icc" "$work/decoded.icc" || reject icc_mismatch
   exiftool -b -ICC_Profile "$work/decoded.png" > "$work/png.icc" || reject icc_decode
-  cmp "$work/source.icc" "$work/png.icc" || reject icc_mismatch
+  # Distinguish original-profile substitution from decoder/PNG changes
+  # without logging profile contents or fingerprints.
+  for kind in original decoded png; do
+    if ! cmp -s "$work/source.icc" "$work/$kind.icc"; then
+      echo "Q80_ICC_MISMATCH stage=$kind" >&2
+      reject icc_mismatch
+    fi
+  done
   echo "Q80_ICC_PROFILE exact_original_and_decoded=PASS"
 else
   djxl "$work/candidate.jxl" "$work/decoded.png" --num_threads=4
