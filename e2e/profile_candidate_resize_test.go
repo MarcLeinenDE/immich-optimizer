@@ -4,7 +4,8 @@ package e2e
 
 import (
 	"bytes"
-	"encoding/json"
+	"encoding/base64"
+	"encoding/json
 	"fmt"
 	"net/http"
 	"os"
@@ -73,6 +74,78 @@ func TestCandidateQ80ResizeServer(t *testing.T) {
 	}
 	run("exiftool", "-overwrite_original", "-Orientation#=6", "-Comment=Unreviewed rotated image comment", "/work/rotated-protected.jpg")
 
+	// Same synthetic profiles used by the accepted encoder regression.
+	profiles := map[string]string{
+		"srgb.icc": "AAACTGxjbXMEQAAAbW50clJHQiBYWVogB+oADAANAA4ANAAVYWNzcEFQUEwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAPbWAAEAAAAA0y1sY21zAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAALZGVzYwAAAQgAAAA2Y3BydAAAAUAAAABMd3RwdAAAAYwAAAAUY2hhZAAAAaAAAAAsclhZWgAAAcwAAAAUYlhZWgAAAeAAAAAUZ1hZWgAAAfQAAAAUclRSQwAAAggAAAAgZ1RSQwAAAggAAAAgYlRSQwAAAggAAAAgY2hybQAAAigAAAAkbWx1YwAAAAAAAAABAAAADGVuVVMAAAAaAAAAHABzAFIARwBCACAAYgB1AGkAbAB0AC0AaQBuAABtbHVjAAAAAAAAAAEAAAAMZW5VUwAAADAAAAAcAE4AbwAgAGMAbwBwAHkAcgBpAGcAaAB0ACwAIAB1AHMAZQAgAGYAcgBlAGUAbAB5WFlaIAAAAAAAAPbWAAEAAAAA0y1zZjMyAAAAAAABDEIAAAXe///zJQAAB5MAAP2Q///7of///aIAAAPcAADAblhZWiAAAAAAAABvoAAAOPUAAAOQWFlaIAAAAAAAACSfAAAPhAAAtsNYWVogAAAAAAAAYpcAALeHAAAY2XBhcmEAAAAAAAMAAAACZmYAAPKnAAANWQAAE9AAAApbY2hybQAAAAAAAwAAAACj1wAAVHsAAEzNAACZmgAAJmYAAA9c",
+		"p3.icc": "AAACSGxjbXMEQAAAbW50clJHQiBYWVogB+oADAANABEAMAAlYWNzcEFQUEwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAPbWAAEAAAAA0y1sY21zAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAALZGVzYwAAAQgAAAA0Y3BydAAAATwAAABMd3RwdAAAAYgAAAAUY2hhZAAAAZwAAAAsclhZWgAAAcgAAAAUYlhZWgAAAdwAAAAUZ1hZWgAAAfAAAAAUclRSQwAAAgQAAAAgZ1RSQwAAAgQAAAAgYlRSQwAAAgQAAAAgY2hybQAAAiQAAAAkbWx1YwAAAAAAAAABAAAADGVuVVMAAAAYAAAAHABSAEcAQgAgAGIAdQBpAGwAdAAtAGkAbm1sdWMAAAAAAAAAAQAAAAxlblVTAAAAMAAAABwATgBvACAAYwBvAHAAeQByAGkAZwBoAHQALAAgAHUAcwBlACAAZgByAGUAZQBsAHlYWVogAAAAAAAA9tYAAQAAAADTLXNmMzIAAAAAAAEMQgAABd7///MlAAAHkwAA/ZD///uh///9ogAAA9wAAMBuWFlaIAAAAAAAAIPfAAA9v////7tYWVogAAAAAAAAKDgAABELAADIuVhZWiAAAAAAAABKvwAAsTcAAAq5cGFyYQAAAAAAAwAAAAJmZgAA8qcAAA1ZAAAT0AAACltjaHJtAAAAAAADAAAAAK4UAABR7AAAQ9cAALCkAAAmZgAAD1w=",
+	}
+	for name, encoded := range profiles {
+		raw, err := base64.StdEncoding.DecodeString(encoded)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(work, name), raw, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	copyTagged := func(name string) {
+		t.Helper()
+		path := filepath.Join(work, name)
+		if err := os.WriteFile(path, tagged, 0o666); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(path, 0o666); err != nil {
+			t.Fatal(err)
+		}
+	}
+	copyTagged("icc.jpg")
+	run("exiftool", "-overwrite_original", "-ICC_Profile<=/work/srgb.icc", "/work/icc.jpg")
+	copyTagged("icc-protected.jpg")
+	run("exiftool", "-overwrite_original", "-ICC_Profile<=/work/srgb.icc", "-Comment=Unreviewed ICC comment", "/work/icc-protected.jpg")
+	run("ffmpeg", "-hide_banner", "-nostdin", "-v", "error", "-filter_threads", "2",
+		"-f", "lavfi", "-i", "color=c=0xc05030:size=6000x4000:rate=1,drawbox=x=3000:y=0:w=3000:h=2000:color=0x40b060:t=fill,drawbox=x=0:y=2000:w=3000:h=2000:color=0x5060b0:t=fill,drawbox=x=3000:y=2000:w=3000:h=2000:color=0xd0b050:t=fill,drawgrid=w=16:h=16:t=1:c=white@0.18",
+		"-frames:v", "1", "-c:v", "mjpeg", "-q:v", "2", "-pix_fmt", "yuvj444p", "-threads", "1", "/work/p3.jpg")
+	run("exiftool", "-overwrite_original", "-Comment=", "-ICC_Profile<=/work/p3.icc", "-ColorSpace#=65535", "/work/p3.jpg")
+
+	// Binary extraction uses a file, not CombinedOutput (stderr may contain warnings).
+	read := func(name string) []byte {
+		t.Helper()
+		b, err := os.ReadFile(filepath.Join(work, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	extractICC := func(name, output string) []byte {
+		t.Helper()
+		run("sh", "-c", "exiftool -b -ICC_Profile \"$1\" > \"$2\"", "icc-extract", "/work/"+name, "/work/"+output)
+		return read(output)
+	}
+	for name, profile := range map[string]string{"icc.jpg":"srgb.icc", "icc-protected.jpg":"srgb.icc", "p3.jpg":"p3.icc"} {
+		if !bytes.Equal(extractICC(name, name+".icc"), read(profile)) {
+			t.Fatalf("fixture %s does not contain expected ICC", name)
+		}
+	}
+
+	// Compare actual direct and optimized Immich previews in sRGB. An
+	// untagged preview is interpreted as sRGB; tagged previews are transformed.
+	patchMeans := func(name string) []byte {
+		t.Helper()
+		var result []byte
+		for _, y := range []int{25,75} {
+			for _, x := range []int{25,75} {
+				// Normalize sizes first to sample corresponding image regions.
+				out := run("sh", "-c", "magick \"$1\" -profile /work/srgb.icc -resize 100x100! -crop \"8x8+$2+$3\" +repage -scale 1x1! -depth 8 rgb:\"$4\"", "patch", "/work/"+name, fmt.Sprint(x-4), fmt.Sprint(y-4), "/work/patch.rgb")
+				_ = out
+				p := read("patch.rgb")
+				if len(p) != 3 {
+					t.Fatalf("invalid RGB patch length %d", len(p))
+				}
+				result = append(result, p...)
+			}
+		}
+		return result
+	}
 	saved := httpc
 	httpc = &http.Client{Timeout: 8 * time.Minute}
 	defer func() { httpc = saved }()
@@ -106,6 +179,9 @@ func TestCandidateQ80ResizeServer(t *testing.T) {
 		{"small.jpg", false, 4032, 3024},
 		{"rotated.jpg", true, 3265, 4898},
 		{"rotated-protected.jpg", false, 0, 0},
+		{"icc.jpg", true, 4898, 3265},
+		{"p3.jpg", true, 4898, 3265},
+		{"icc-protected.jpg", false, 6000, 4000},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			path := filepath.Join(work, tc.name)
@@ -161,7 +237,21 @@ func TestCandidateQ80ResizeServer(t *testing.T) {
 				// accepted encoder gate. Do not waive decode failures.
 				decoded := "decoded-" + strings.TrimSuffix(tc.name, ".jpg") + ".png"
 				t.Logf("Q80_STORED_JXL case=%s input=%d stored=%d container=PASS output_sha1=PASS", tc.name, len(source), len(stored))
-				run("djxl", "/work/"+localName, "/work/"+decoded, "--num_threads=4")
+				if tc.name == "icc.jpg" || tc.name == "p3.jpg" {
+					expectedICC := read("srgb.icc")
+					if tc.name == "p3.jpg" {
+						expectedICC = read("p3.icc")
+					}
+					run("djxl", "/work/"+localName, "/work/"+decoded, "--num_threads=4", "--orig_icc_out=/work/stored-original.icc", "--icc_out=/work/stored-decoded.icc")
+					if !bytes.Equal(expectedICC, read("stored-original.icc")) ||
+						!bytes.Equal(expectedICC, read("stored-decoded.icc")) ||
+						!bytes.Equal(expectedICC, extractICC(decoded, "stored-png.icc")) {
+						t.Fatal("downloaded JXL ICC roundtrip differs from input")
+					}
+					t.Logf("Q80_SERVER_ICC case=%s exact_profile_roundtrip=PASS", tc.name)
+				} else {
+					run("djxl", "/work/"+localName, "/work/"+decoded, "--num_threads=4")
+				}
 				dimensions := strings.TrimSpace(string(run("ffprobe", "-v", "error",
 					"-select_streams", "v:0", "-show_entries", "stream=width,height",
 					"-of", "csv=p=0:s=x", "/work/"+decoded)))
@@ -179,7 +269,7 @@ func TestCandidateQ80ResizeServer(t *testing.T) {
 				*got.Exif.Width != tc.width || *got.Exif.Height != tc.height) {
 				t.Errorf("Immich EXIF dimensions %s x %s expected %gx%g", ptr(got.Exif.Width), ptr(got.Exif.Height), tc.width, tc.height)
 			}
-			if tc.name == "tagged.jpg" || tc.name == "rotated.jpg" {
+			if tc.name == "tagged.jpg" || tc.name == "rotated.jpg" || tc.name == "icc.jpg" {
 				if want.Exif.Width == nil || want.Exif.Height == nil ||
 					*want.Exif.Width != 6000 || *want.Exif.Height != 4000 ||
 					ptr(want.Exif.Make) != "PilotCamera" || ptr(want.Exif.Model) != "PilotModel" ||
@@ -208,6 +298,29 @@ func TestCandidateQ80ResizeServer(t *testing.T) {
 				t.Fatal(err)
 			}
 			candidateDecode(t, p, false)
+
+			if tc.name == "icc.jpg" || tc.name == "p3.jpg" {
+				status, hdr, directPreview := candidateMediaGet(t, direct, a.ID+"/thumbnail?size=preview", "")
+				if status != http.StatusOK || len(directPreview) == 0 || !strings.HasPrefix(hdr.Get("Content-Type"), "image/") {
+					t.Fatal("direct preview unavailable")
+				}
+				for name, data := range map[string][]byte{"direct-preview.media":directPreview, "optimized-preview.media":preview} {
+					if err := os.WriteFile(filepath.Join(work,name), data, 0o644); err != nil {
+						t.Fatal(err)
+					}
+				}
+				ref, actual := patchMeans("direct-preview.media"), patchMeans("optimized-preview.media")
+				maxDelta := 0
+				for i, v := range ref {
+					delta := int(v)-int(actual[i])
+					if delta < 0 { delta = -delta }
+					if delta > maxDelta { maxDelta = delta }
+				}
+				if maxDelta > 25 {
+					t.Errorf("color-managed preview max patch channel delta %d > 25", maxDelta)
+				}
+				t.Logf("Q80_SERVER_ICC_PREVIEW case=%s max_patch_channel_delta=%d", tc.name, maxDelta)
+			}
 
 			// Real sync stream/ACK with an API client model, not the mobile app.
 			lines := syncThrough(t, u, proxy)
