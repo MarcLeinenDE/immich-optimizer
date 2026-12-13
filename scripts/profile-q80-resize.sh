@@ -68,6 +68,9 @@ jq -e --argjson icc "$icc" '
       "ExifIFD:DateTimeOriginal", "ExifIFD:CreateDate", "ExifIFD:OffsetTimeOriginal",
       "ExifIFD:OffsetTime", "ExifIFD:OffsetTimeDigitized",
       "ExifIFD:SubSecTime", "ExifIFD:SubSecTimeOriginal", "ExifIFD:SubSecTimeDigitized",
+      "ExifIFD:ExposureTime", "ExifIFD:FNumber", "ExifIFD:ISO", "ExifIFD:ExposureProgram", "ExifIFD:ExposureCompensation",
+      "ExifIFD:MeteringMode", "ExifIFD:Flash", "ExifIFD:FocalLength", "ExifIFD:FocalLengthIn35mmFormat", "ExifIFD:ExposureMode",
+      "ExifIFD:WhiteBalance", "ExifIFD:SceneCaptureType", "ExifIFD:LensMake", "ExifIFD:LensModel",
       "GPS:GPSVersionID", "GPS:GPSLatitude", "GPS:GPSLatitudeRef",
       "GPS:GPSLongitude", "GPS:GPSLongitudeRef", "GPS:GPSAltitude", "GPS:GPSAltitudeRef",
       "XMP-x:XMPToolkit", "XMP-dc:Description", "XMP-xmp:Rating"
@@ -145,6 +148,9 @@ else
   -ExifIFD:DateTimeOriginal -ExifIFD:CreateDate -ExifIFD:OffsetTimeOriginal -ExifIFD:OffsetTime \
   -ExifIFD:OffsetTimeDigitized -ExifIFD:SubSecTime -ExifIFD:SubSecTimeOriginal \
   -ExifIFD:SubSecTimeDigitized -ExifIFD:ColorSpace -GPS:all \
+  -ExifIFD:ExposureTime -ExifIFD:FNumber -ExifIFD:ISO -ExifIFD:ExposureProgram -ExifIFD:ExposureCompensation \
+  -ExifIFD:MeteringMode -ExifIFD:Flash -ExifIFD:FocalLength -ExifIFD:FocalLengthIn35mmFormat -ExifIFD:ExposureMode \
+  -ExifIFD:WhiteBalance -ExifIFD:SceneCaptureType -ExifIFD:LensMake -ExifIFD:LensModel \
   -XMP-dc:Description -XMP-xmp:Rating \
   -Orientation#=1 "-ExifImageWidth=$w" "-ExifImageHeight=$h" "$work/candidate.jxl"
 fi
@@ -160,6 +166,9 @@ jq -e -s --argjson w "$w" --argjson h "$h" '
     "IFD0:ResolutionUnit", "ExifIFD:DateTimeOriginal", "ExifIFD:CreateDate",
     "ExifIFD:OffsetTimeOriginal", "ExifIFD:OffsetTime", "ExifIFD:OffsetTimeDigitized",
     "ExifIFD:SubSecTime", "ExifIFD:SubSecTimeOriginal", "ExifIFD:SubSecTimeDigitized",
+    "ExifIFD:ExposureTime", "ExifIFD:FNumber", "ExifIFD:ISO", "ExifIFD:ExposureProgram", "ExifIFD:ExposureCompensation",
+    "ExifIFD:MeteringMode", "ExifIFD:Flash", "ExifIFD:FocalLength", "ExifIFD:FocalLengthIn35mmFormat", "ExifIFD:ExposureMode",
+    "ExifIFD:WhiteBalance", "ExifIFD:SceneCaptureType", "ExifIFD:LensMake", "ExifIFD:LensModel",
     "ExifIFD:ColorSpace", "GPS:GPSVersionID", "GPS:GPSLatitude", "GPS:GPSLatitudeRef",
     "GPS:GPSLongitude", "GPS:GPSLongitudeRef", "GPS:GPSAltitude", "GPS:GPSAltitudeRef",
     "XMP-dc:Description", "XMP-xmp:Rating"
@@ -184,6 +193,9 @@ fi
 ffmpeg -hide_banner -nostdin -v error -xerror -threads 2 -i "$work/decoded.png" -f null -
 a=$(stat -c %s "$src")
 b=$(stat -c %s "$work/candidate.jxl")
-[ "$b" -gt 0 ] && [ "$b" -lt "$a" ] || reject no_gain
+if [ "$b" -le 0 ] || [ "$b" -ge "$a" ]; then
+  echo "Q80_SIZE_REJECT input=$a candidate=$b" >&2
+  reject no_gain
+fi
 mv "$work/candidate.jxl" "$dst"
 echo "Q80_RESIZE_CANDIDATE $geometry->$target bytes=$a->$b metadata=checked"

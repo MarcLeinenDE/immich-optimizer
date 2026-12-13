@@ -101,6 +101,12 @@ func TestCandidateQ80ResizeServer(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	copyTagged("phone.jpg")
+	run("exiftool", "-overwrite_original", "-ExposureTime=1/125", "-FNumber=1.8", "-ISO=125", "-ExposureProgram#=2", "-ExposureCompensation=-0.3", "-MeteringMode#=5", "-Flash#=16", "-FocalLength=5.4", "-FocalLengthIn35mmFormat=24", "-ExposureMode#=0", "-WhiteBalance#=0", "-SceneCaptureType#=0", "-LensMake=PilotLens", "-LensModel=Pilot 5.4mm f/1.8", "/work/phone.jpg")
+	run("ffmpeg", "-hide_banner", "-nostdin", "-v", "error", "-filter_threads", "2",
+		"-f", "lavfi", "-i", "testsrc2=size=640x480:rate=1,noise=alls=90:allf=u:all_seed=42",
+		"-frames:v", "1", "-c:v", "mjpeg", "-q:v", "31", "-pix_fmt", "yuvj420p", "-threads", "1", "/work/no-gain.jpg")
+	run("exiftool", "-overwrite_original", "-Comment=", "/work/no-gain.jpg")
 	copyTagged("icc.jpg")
 	run("exiftool", "-overwrite_original", "-ICC_Profile<=/work/srgb.icc", "/work/icc.jpg")
 	copyTagged("icc-protected.jpg")
@@ -186,6 +192,8 @@ func TestCandidateQ80ResizeServer(t *testing.T) {
 		{"icc.jpg", true, 4898, 3265},
 		{"p3.jpg", true, 4898, 3265},
 		{"icc-protected.jpg", false, 6000, 4000},
+		{"phone.jpg", true, 4898, 3265},
+		{"no-gain.jpg", false, 640, 480},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			path := filepath.Join(work, tc.name)
@@ -273,7 +281,7 @@ func TestCandidateQ80ResizeServer(t *testing.T) {
 				*got.Exif.Width != tc.width || *got.Exif.Height != tc.height) {
 				t.Errorf("Immich EXIF dimensions %s x %s expected %gx%g", ptr(got.Exif.Width), ptr(got.Exif.Height), tc.width, tc.height)
 			}
-			if tc.name == "tagged.jpg" || tc.name == "rotated.jpg" || tc.name == "icc.jpg" {
+			if tc.name == "tagged.jpg" || tc.name == "rotated.jpg" || tc.name == "icc.jpg" || tc.name == "phone.jpg" {
 				if want.Exif.Width == nil || want.Exif.Height == nil ||
 					*want.Exif.Width != 6000 || *want.Exif.Height != 4000 ||
 					ptr(want.Exif.Make) != "PilotCamera" || ptr(want.Exif.Model) != "PilotModel" ||
@@ -292,6 +300,23 @@ func TestCandidateQ80ResizeServer(t *testing.T) {
 					before["XMP-xmp:Rating"] != float64(4) || !reflect.DeepEqual(before, after) {
 					t.Errorf("stored EXIF/XMP mismatch: %v vs %v", before, after)
 				}
+			}
+			if tc.name == "phone.jpg" {
+				phoneTags := func(name string) map[string]any {
+					t.Helper()
+					raw := run("exiftool", "-j", "-G1", "-n", "-s", "-ExifIFD:ExposureTime", "-ExifIFD:FNumber", "-ExifIFD:ISO", "-ExifIFD:ExposureProgram", "-ExifIFD:ExposureCompensation", "-ExifIFD:MeteringMode", "-ExifIFD:Flash", "-ExifIFD:FocalLength", "-ExifIFD:FocalLengthIn35mmFormat", "-ExifIFD:ExposureMode", "-ExifIFD:WhiteBalance", "-ExifIFD:SceneCaptureType", "-ExifIFD:LensMake", "-ExifIFD:LensModel", "/work/"+name)
+					var a []map[string]any
+					if err := json.Unmarshal(raw, &a); err != nil || len(a) != 1 {
+						t.Fatalf("phone metadata JSON: %v %s", err, raw)
+					}
+					delete(a[0], "SourceFile")
+					return a[0]
+				}
+				before, after := phoneTags(tc.name), phoneTags(localName)
+				if len(before) != 14 || !reflect.DeepEqual(before, after) {
+					t.Fatalf("phone exposure/lens tags missing or changed: %v vs %v", before, after)
+				}
+				t.Logf("Q80_SERVER_PHONE_METADATA fields=%d PASS", len(before))
 			}
 			status, h, preview := candidateMediaGet(t, u, b.ID+"/thumbnail?size=preview", "")
 			if status != http.StatusOK || len(preview) == 0 || !strings.HasPrefix(h.Get("Content-Type"), "image/") {

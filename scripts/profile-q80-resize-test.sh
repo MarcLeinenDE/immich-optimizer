@@ -28,6 +28,14 @@ exiftool -overwrite_original -Make=PilotCamera -Model=PilotModel \
 fixture 4000x6000 portrait.jpg
 fixture 4032x3024 small.jpg
 fixture 4000x4000 exact-cap.jpg
+# Synthetic smartphone-style exposure and lens metadata (not a real handset).
+cp tagged.jpg phone.jpg
+exiftool -overwrite_original '-ExposureTime=1/125' '-FNumber=1.8' '-ISO=125' '-ExposureProgram#=2' '-ExposureCompensation=-0.3' '-MeteringMode#=5' '-Flash#=16' '-FocalLength=5.4' '-FocalLengthIn35mmFormat=24' '-ExposureMode#=0' '-WhiteBalance#=0' '-SceneCaptureType#=0' '-LensMake=PilotLens' '-LensModel=Pilot 5.4mm f/1.8' phone.jpg
+# Aggressively compressed JPEG, intended to exercise the strict size gate.
+ffmpeg -hide_banner -nostdin -v error -filter_threads 2 -f lavfi \
+  -i 'testsrc2=size=640x480:rate=1,noise=alls=90:allf=u:all_seed=42' \
+  -frames:v 1 -c:v mjpeg -q:v 31 -pix_fmt yuvj420p -threads 1 no-gain.jpg
+exiftool -overwrite_original -Comment= no-gain.jpg
 fixture 1200x800 tiny.jpg
 cp small.jpg small-rotated.jpg
 exiftool -overwrite_original -Orientation#=6 small-rotated.jpg
@@ -98,17 +106,21 @@ for name in tagged portrait; do
   fi
   cat "$name.log"
 done
-for name in small-protected rotated panorama unknown icc-protected uncalibrated comment asymmetric; do
+for name in small-protected rotated panorama unknown icc-protected uncalibrated comment asymmetric no-gain; do
   printf 'Q80_FIXTURE_KEYS %s ' "$name"
   keys "$name.jpg"
   reason=unsupported_metadata
   [ "$name" != asymmetric ] || reason=asymmetric_resolution
+  [ "$name" != no-gain ] || reason=no_gain
   if sh "$here/profile-q80-resize.sh" "$name.jpg" "$name.jxl" > "$name.log" 2>&1; then
     failed=$((failed+1))
     echo "Q80_FALLBACK_FAIL $name unexpected_conversion"
   elif [ -e "$name.jxl" ] || ! grep -Fx "Q80_RESIZE_KEEP: $reason" "$name.log" >/dev/null; then
     failed=$((failed+1))
     echo "Q80_FALLBACK_FAIL $name unexpected_reason_or_output"
+  elif [ "$name" = no-gain ] && ! awk '/^Q80_SIZE_REJECT / {split($2,a,"="); split($3,b,"="); if (a[2]+0>0 && b[2]+0>=a[2]+0) ok=1} END {exit !ok}' "$name.log"; then
+    failed=$((failed+1))
+    echo "Q80_FALLBACK_FAIL no-gain missing_measured_size_rejection"
   else
     fallback=$((fallback+1))
     echo "Q80_FALLBACK_PASS $name reason=$reason"
@@ -211,6 +223,24 @@ for name in small exact-cap tiny small-rotated small-icc; do
   fi
   cat "$name.log"
 done
+# Non-vacuous independent metadata readback for the synthetic phone tags.
+phone_pass=0
+phone_tags() {
+  exiftool -j -G1 -n -s -ExifIFD:ExposureTime -ExifIFD:FNumber -ExifIFD:ISO -ExifIFD:ExposureProgram -ExifIFD:ExposureCompensation -ExifIFD:MeteringMode -ExifIFD:Flash -ExifIFD:FocalLength -ExifIFD:FocalLengthIn35mmFormat -ExifIFD:ExposureMode -ExifIFD:WhiteBalance -ExifIFD:SceneCaptureType -ExifIFD:LensMake -ExifIFD:LensModel "$1" |
+    jq -ce '.[0] | del(.SourceFile) | select(length == 14)'
+}
+if sh "$here/profile-q80-resize.sh" phone.jpg phone.jxl > phone.log 2>&1 &&
+  [ -s phone.jxl ] &&
+  phone_tags phone.jpg > phone.src.json &&
+  phone_tags phone.jxl > phone.out.json &&
+  cmp phone.src.json phone.out.json; then
+  phone_pass=1
+  echo "Q80_PHONE_METADATA_PASS fields=14"
+else
+  failed=$((failed+1))
+  echo "Q80_PHONE_METADATA_FAIL"
+fi
+cat phone.log
 sha256sum -c sources.sha256
-echo "Q80_RESIZE_PILOT_SUMMARY positive=$positive fallback=$fallback orientation=$oriented icc=$icc_pass native=$native failed=$failed"
-[ "$failed" -eq 0 ] && [ "$positive" -eq 2 ] && [ "$fallback" -eq 8 ] && [ "$oriented" -eq 8 ] && [ "$icc_pass" -eq 2 ] && [ "$native" -eq 5 ]
+echo "Q80_RESIZE_PILOT_SUMMARY positive=$positive fallback=$fallback orientation=$oriented icc=$icc_pass native=$native phone=$phone_pass failed=$failed"
+[ "$failed" -eq 0 ] && [ "$positive" -eq 2 ] && [ "$fallback" -eq 9 ] && [ "$oriented" -eq 8 ] && [ "$icc_pass" -eq 2 ] && [ "$native" -eq 5 ] && [ "$phone_pass" -eq 1 ]
