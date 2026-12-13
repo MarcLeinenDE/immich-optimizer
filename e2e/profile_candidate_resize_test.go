@@ -5,6 +5,7 @@ package e2e
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"os"
 	"os/exec"
@@ -140,7 +141,31 @@ func TestCandidateQ80ResizeServer(t *testing.T) {
 			if b.Checksum != sha1Base64(t, local) {
 				t.Fatal("server checksum differs from actual bytes")
 			}
-			candidateDecode(t, local, false)
+			if tc.optimized {
+				// Independently verify the stored JXL container and the hash
+				// of the optimizer's actual output, not just Immich's hash.
+				signature := []byte{0, 0, 0, 12, 'J', 'X', 'L', ' ', 13, 10, 135, 10}
+				if !bytes.HasPrefix(stored, signature) || m["latest.sha1"] != fileSHA1(t, local) {
+					t.Fatal("stored JXL signature or optimizer output checksum mismatch")
+				}
+				// FFmpeg 7.1.6's direct container decode failed in the first
+				// server run. Use the format's native decoder, as in the
+				// accepted encoder gate. Do not waive decode failures.
+				decoded := "decoded-" + strings.TrimSuffix(tc.name, ".jpg") + ".png"
+				t.Logf("Q80_STORED_JXL case=%s input=%d stored=%d container=PASS output_sha1=PASS", tc.name, len(source), len(stored))
+				run("djxl", "/work/"+localName, "/work/"+decoded, "--num_threads=4")
+				dimensions := strings.TrimSpace(string(run("ffprobe", "-v", "error",
+					"-select_streams", "v:0", "-show_entries", "stream=width,height",
+					"-of", "csv=p=0:s=x", "/work/"+decoded)))
+				expected := fmt.Sprintf("%.0fx%.0f", tc.width, tc.height)
+				if dimensions != expected {
+					t.Fatalf("decoded JXL geometry %q, want %q", dimensions, expected)
+				}
+				candidateDecode(t, filepath.Join(work, decoded), false)
+				t.Logf("Q80_STORED_DECODE case=%s native_djxl=PASS dimensions=%s png_decode=PASS", tc.name, dimensions)
+			} else {
+				candidateDecode(t, local, false)
+			}
 			want, got := direct.videoFacts(t, a.ID), u.videoFacts(t, b.ID)
 			if tc.width > 0 && (got.Exif.Width == nil || got.Exif.Height == nil ||
 				*got.Exif.Width != tc.width || *got.Exif.Height != tc.height) {
