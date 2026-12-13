@@ -65,6 +65,13 @@ func TestCandidateQ80ResizeServer(t *testing.T) {
 		t.Fatal(err)
 	}
 	run("exiftool", "-overwrite_original", "-Orientation#=6", "/work/rotated.jpg")
+	if err := os.WriteFile(filepath.Join(work, "rotated-protected.jpg"), tagged, 0o666); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(filepath.Join(work, "rotated-protected.jpg"), 0o666); err != nil {
+		t.Fatal(err)
+	}
+	run("exiftool", "-overwrite_original", "-Orientation#=6", "-Comment=Unreviewed rotated image comment", "/work/rotated-protected.jpg")
 
 	saved := httpc
 	httpc = &http.Client{Timeout: 8 * time.Minute}
@@ -97,7 +104,8 @@ func TestCandidateQ80ResizeServer(t *testing.T) {
 		{"tagged.jpg", true, 4898, 3265},
 		{"portrait.jpg", true, 3265, 4898},
 		{"small.jpg", false, 4032, 3024},
-		{"rotated.jpg", false, 0, 0},
+		{"rotated.jpg", true, 3265, 4898},
+		{"rotated-protected.jpg", false, 0, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			path := filepath.Join(work, tc.name)
@@ -171,7 +179,7 @@ func TestCandidateQ80ResizeServer(t *testing.T) {
 				*got.Exif.Width != tc.width || *got.Exif.Height != tc.height) {
 				t.Errorf("Immich EXIF dimensions %s x %s expected %gx%g", ptr(got.Exif.Width), ptr(got.Exif.Height), tc.width, tc.height)
 			}
-			if tc.name == "tagged.jpg" {
+			if tc.name == "tagged.jpg" || tc.name == "rotated.jpg" {
 				if want.Exif.Width == nil || want.Exif.Height == nil ||
 					*want.Exif.Width != 6000 || *want.Exif.Height != 4000 ||
 					ptr(want.Exif.Make) != "PilotCamera" || ptr(want.Exif.Model) != "PilotModel" ||

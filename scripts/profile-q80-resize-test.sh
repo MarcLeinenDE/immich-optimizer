@@ -28,7 +28,7 @@ exiftool -overwrite_original -Make=PilotCamera -Model=PilotModel \
 fixture 4000x6000 portrait.jpg
 fixture 4032x3024 small.jpg
 cp tagged.jpg rotated.jpg
-exiftool -overwrite_original -Orientation#=6 rotated.jpg
+exiftool -overwrite_original -Orientation#=6 "-Comment=Unreviewed rotated image comment" rotated.jpg
 cp tagged.jpg panorama.jpg
 exiftool -overwrite_original -XMP-GPano:ProjectionType=equirectangular panorama.jpg
 cp tagged.jpg unknown.jpg
@@ -42,6 +42,19 @@ cmp srgb.icc check.icc
 # Restore an explicit comment to exercise the conservative metadata gate.
 cp tagged.jpg comment.jpg
 exiftool -overwrite_original '-Comment=Unreviewed JPEG comment' comment.jpg
+# Independent asymmetric color oracle for all eight EXIF orientations.
+# Strongly colored quadrants with a fine grid make a size-saving control.
+ffmpeg -hide_banner -nostdin -v error -filter_threads 2 -f lavfi \
+  -i 'color=c=red:size=6000x4000:rate=1,drawbox=x=3000:y=0:w=3000:h=2000:color=0x00ff00:t=fill,drawbox=x=0:y=2000:w=3000:h=2000:color=blue:t=fill,drawbox=x=3000:y=2000:w=3000:h=2000:color=yellow:t=fill,drawgrid=w=16:h=16:t=1:c=white@0.18' \
+  -frames:v 1 -c:v mjpeg -q:v 2 -pix_fmt yuvj444p -threads 1 quadrant.jpg
+exiftool -overwrite_original -Comment= quadrant.jpg
+for o in 1 2 3 4 5 6 7 8; do
+  cp quadrant.jpg "orientation-$o.jpg"
+  exiftool -overwrite_original "-Orientation#=$o" -XResolution=72 -YResolution=72 "orientation-$o.jpg"
+  [ "$(exiftool -n -s3 -Orientation "orientation-$o.jpg")" = "$o" ]
+done
+cp orientation-6.jpg asymmetric.jpg
+exiftool -overwrite_original -XResolution=72 -YResolution=144 asymmetric.jpg
 sha256sum ./*.jpg > sources.sha256
 keys() {
   # Only synthetic fixtures; log tag names, not values or raw EXIF.
@@ -64,11 +77,12 @@ for name in tagged portrait; do
   fi
   cat "$name.log"
 done
-for name in small rotated panorama unknown icc comment; do
+for name in small rotated panorama unknown icc comment asymmetric; do
   printf 'Q80_FIXTURE_KEYS %s ' "$name"
   keys "$name.jpg"
   reason=unsupported_metadata
   [ "$name" != small ] || reason=below_cap
+  [ "$name" != asymmetric ] || reason=asymmetric_resolution
   if sh "$here/profile-q80-resize.sh" "$name.jpg" "$name.jxl" > "$name.log" 2>&1; then
     failed=$((failed+1))
     echo "Q80_FALLBACK_FAIL $name unexpected_conversion"
@@ -81,6 +95,49 @@ for name in small rotated panorama unknown icc comment; do
   fi
   cat "$name.log"
 done
+# Check actual decoded pixel arrangement, not just EXIF and geometry.
+# RGB means over a small patch well inside each quadrant tolerate Q80 loss
+# and the grid, but reject incorrect rotation, mirroring or double rotation.
+quadrants() {
+  w=$2; h=$3
+  result=
+  for y in "$((h/4))" "$((3*h/4))"; do
+    for x in "$((w/4))" "$((3*w/4))"; do
+      rgb=$(magick "$1" -crop "64x64+$x+$y" +repage -scale '1x1!' -depth 8 rgb:- | od -An -tu1)
+      c=$(printf '%s\n' "$rgb" | awk 'NF==3 {
+        r=$1; g=$2; b=$3;
+        if(r>170 && g<100 && b<100) print "R";
+        else if(g>170 && r<100 && b<100) print "G";
+        else if(b>170 && r<100 && g<100) print "B";
+        else if(r>170 && g>170 && b<100) print "Y";
+        else print "?";
+      }')
+      result="$result$c"
+    done
+  done
+  printf '%s\n' "$result"
+}
+oriented=0
+for o in 1 2 3 4 5 6 7 8; do
+  case "$o" in
+    1) expected=RGBY ;; 2) expected=GRYB ;; 3) expected=YBGR ;; 4) expected=BYRG ;;
+    5) expected=RBGY ;; 6) expected=BRYG ;; 7) expected=YGBR ;; 8) expected=GYRB ;;
+  esac
+  case "$o" in 1|2|3|4) w=4898; h=3265 ;; *) w=3265; h=4898 ;; esac
+  name="orientation-$o"
+  if sh "$here/profile-q80-resize.sh" "$name.jpg" "$name.jxl" > "$name.log" 2>&1 &&
+    djxl "$name.jxl" "$name.png" --num_threads=4 &&
+    [ "$(ffprobe -v error -select_streams v:0 -show_entries stream=width,height -of csv=p=0:s=x "$name.png")" = "$w"x"$h" ] &&
+    [ "$(exiftool -n -s3 -Orientation "$name.jxl")" = 1 ] &&
+    [ "$(quadrants "$name.png" "$w" "$h")" = "$expected" ]; then
+    oriented=$((oriented+1))
+    echo "Q80_ORIENTATION_PASS input=$o output=1 geometry=$w"x"$h pixels=$expected"
+  else
+    failed=$((failed+1))
+    echo "Q80_ORIENTATION_FAIL input=$o expected=$expected"
+  fi
+  cat "$name.log"
+done
 sha256sum -c sources.sha256
-echo "Q80_RESIZE_PILOT_SUMMARY positive=$positive fallback=$fallback failed=$failed"
-[ "$failed" -eq 0 ] && [ "$positive" -eq 2 ] && [ "$fallback" -eq 6 ]
+echo "Q80_RESIZE_PILOT_SUMMARY positive=$positive fallback=$fallback orientation=$oriented failed=$failed"
+[ "$failed" -eq 0 ] && [ "$positive" -eq 2 ] && [ "$fallback" -eq 7 ] && [ "$oriented" -eq 8 ]

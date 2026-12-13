@@ -33,7 +33,7 @@ meta "$src" > "$work/source.json" || reject metadata_read
 # protection in the surrounding optimizer task is independently required.
 jq -e '
   type=="array" and length==1 and
-  (.[0] | ((.["IFD0:Orientation"] // 1)==1) and
+  (.[0] | ((.["IFD0:Orientation"] // 1) as $o | [1,2,3,4,5,6,7,8] | index($o)!=null) and
     ((.["ExifIFD:ColorSpace"] // 1)==1) and
     ((keys - [
       "SourceFile", "IFD0:Make", "IFD0:Model", "IFD0:Orientation",
@@ -50,10 +50,33 @@ jq -e '
       "XMP-x:XMPToolkit", "XMP-dc:Description", "XMP-xmp:Rating"
     ])|length)==0)
 ' "$work/source.json" >/dev/null || reject unsupported_metadata
-# Orientation is already 1 (or absent), so no rotation is applied.
-# Only the ICC-free, ordinary 8-bit JPEG subset is in this first pilot.
+# Normalize EXIF orientation explicitly after the physical resize. Never
+# combine the transforms with decoder autorotation. The geometry/metadata
+# checks below use the displayed axes, not the original stored axes.
+orientation=$(jq -er '.[0]["IFD0:Orientation"] // 1' "$work/source.json")
+filter="scale=$w:$h:flags=lanczos,format=rgb24"
+case "$orientation" in
+  1) ;;
+  2) filter="$filter,hflip" ;;
+  3) filter="$filter,hflip,vflip" ;;
+  4) filter="$filter,vflip" ;;
+  5) filter="$filter,transpose=clock,hflip" ;;
+  6) filter="$filter,transpose=clock" ;;
+  7) filter="$filter,transpose=clock,vflip" ;;
+  8) filter="$filter,transpose=cclock" ;;
+  *) reject unsupported_metadata ;;
+esac
+case "$orientation" in
+  5|6|7|8)
+    # Unequal or only one axis resolution needs explicit semantic handling.
+    jq -e '.[0] | .["IFD0:XResolution"] == .["IFD0:YResolution"]' "$work/source.json" >/dev/null || reject asymmetric_resolution
+    temp=$w; w=$h; h=$temp
+    target="$w"x"$h"
+    ;;
+esac
+# Only the ICC-free, ordinary 8-bit JPEG subset is supported here.
 ffmpeg -hide_banner -nostdin -v error -xerror -filter_threads 2 -noautorotate \
-  -i "$src" -vf "scale=$w:$h:flags=lanczos,format=rgb24" -frames:v 1 -threads 1 "$work/resized.png"
+  -i "$src" -vf "$filter,format=rgb24" -frames:v 1 -threads 1 "$work/resized.png"
 [ "$(dims "$work/resized.png")" = "$target" ] || reject png_geometry
 # A PNG without metadata otherwise produces a bare JXL codestream. Force
 # the box container before writing EXIF/XMP; do not suppress ExifTool errors.
