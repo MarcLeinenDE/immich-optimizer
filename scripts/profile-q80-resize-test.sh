@@ -166,6 +166,7 @@ for name in icc p3; do
   profile=srgb.icc
   [ "$name" != p3 ] || profile=p3.icc
   if sh "$here/profile-q80-resize.sh" "$name.jpg" "$name.jxl" > "$name.log" 2>&1 &&
+    [ -s "$name.jxl" ] &&
     djxl "$name.jxl" "$name.png" --num_threads=4 --orig_icc_out="$name.orig.icc" --icc_out="$name.dec.icc" &&
     cmp "$profile" "$name.orig.icc" && cmp "$profile" "$name.dec.icc" &&
     patches "$name.jpg" 6000 4000 > "$name.src.rgb" &&

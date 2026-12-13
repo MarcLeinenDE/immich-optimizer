@@ -118,11 +118,13 @@ if [ "$icc" -eq 1 ]; then
   input="$work/profiled.png"
 fi
 if [ "$icc" -eq 1 ]; then
-  # libjxl 0.11.2 may substitute a generated ICC for a representable
-  # matrix profile in the default XYB path. Select original-profile
-  # encoding for this subset only. Q80 remains lossy; this is a distinct
-  # encoder mode and must pass the same size and color checks.
-  cjxl "$input" "$work/candidate.jxl" --container=1 -q 80 -e 5 --num_threads=4 --disable_perceptual_optimizations
+  # Default XYB can substitute a generated ICC; non-perceptual VarDCT
+  # hit an internal assertion on both ICC controls in libjxl 0.11.2.
+  # One bounded trial of the separate modular coding path at Q80.
+  # No automatic retries or relaxation of the exact-profile/size gates.
+  if ! (ulimit -c 0; cjxl "$input" "$work/candidate.jxl" --container=1 -q 80 -e 5 --num_threads=4 --disable_perceptual_optimizations --modular=1); then
+    reject icc_encode
+  fi
 else
   cjxl "$input" "$work/candidate.jxl" --container=1 -q 80 -e 5 --num_threads=4
 fi
