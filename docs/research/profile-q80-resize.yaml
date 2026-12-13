@@ -1,0 +1,14 @@
+# Research-only example; mount this checkout as /research:ro and set the
+# tasks file explicitly in a disposable optimizer. Not a complete media profile.
+motion_photos: skip
+gain_maps: skip
+tasks:
+  - name: experimental-q80-resize
+    extensions: [jpg, jpeg]
+    command: |
+      sh /research/scripts/profile-q80-resize.sh "{{.src_folder}}/{{.name}}.{{.extension}}" "{{.dst_folder}}/{{.name}}.jxl"
+  - name: keep-jpeg
+    motion_photos: keep
+    gain_maps: keep
+    extensions: [jpg, jpeg]
+    command: ""
