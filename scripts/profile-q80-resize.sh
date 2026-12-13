@@ -55,16 +55,26 @@ jq -e '
 ffmpeg -hide_banner -nostdin -v error -xerror -filter_threads 2 -noautorotate \
   -i "$src" -vf "scale=$w:$h:flags=lanczos,format=rgb24" -frames:v 1 -threads 1 "$work/resized.png"
 [ "$(dims "$work/resized.png")" = "$target" ] || reject png_geometry
-cjxl "$work/resized.png" "$work/candidate.jxl" -q 80 -e 5 --num_threads=4
+# A PNG without metadata otherwise produces a bare JXL codestream. Force
+# the box container before writing EXIF/XMP; do not suppress ExifTool errors.
+cjxl "$work/resized.png" "$work/candidate.jxl" --container=1 -q 80 -e 5 --num_threads=4
+signature=$(od -An -tx1 -N12 "$work/candidate.jxl" | tr -d '[:space:]')
+[ "$signature" = 0000000c4a584c200d0a870a ] || reject jxl_container
 # Copy only specifically reviewed semantic fields; do not copy old geometry,
 # thumbnails or opaque metadata. Write the new EXIF dimensions explicitly.
-exiftool -overwrite_original -tagsfromfile "$src" \
+# Do not request tag copying when there are no source metadata tags.
+# The separate geometry write still runs for a metadata-free source.
+if jq -e '.[0] | keys == ["SourceFile"]' "$work/source.json" >/dev/null; then
+  exiftool -overwrite_original -Orientation#=1 "-ExifImageWidth=$w" "-ExifImageHeight=$h" "$work/candidate.jxl"
+else
+  exiftool -overwrite_original -tagsfromfile "$src" \
   -IFD0:Make -IFD0:Model -IFD0:ModifyDate -IFD0:XResolution -IFD0:YResolution -IFD0:ResolutionUnit \
   -ExifIFD:DateTimeOriginal -ExifIFD:CreateDate -ExifIFD:OffsetTimeOriginal -ExifIFD:OffsetTime \
   -ExifIFD:OffsetTimeDigitized -ExifIFD:SubSecTime -ExifIFD:SubSecTimeOriginal \
   -ExifIFD:SubSecTimeDigitized -ExifIFD:ColorSpace -GPS:all \
   -XMP-dc:Description -XMP-xmp:Rating \
   -Orientation#=1 "-ExifImageWidth=$w" "-ExifImageHeight=$h" "$work/candidate.jxl"
+fi
 meta "$work/candidate.jxl" > "$work/output.json" || reject output_metadata_read
 jq -e -s --argjson w "$w" --argjson h "$h" '
   .[0][0] as $a | .[1][0] as $b |
