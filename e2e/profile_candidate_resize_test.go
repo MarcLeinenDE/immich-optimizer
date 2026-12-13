@@ -1,0 +1,212 @@
+//go:build e2e
+
+package e2e
+
+import (
+	"bytes"
+	"encoding/json"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+)
+
+// Bounded real-server check of the separately accepted encoder-level pilot.
+// No bundled tasks, production library, or native mobile app are involved.
+func TestCandidateQ80ResizeServer(t *testing.T) {
+	root, err := filepath.Abs("..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := filepath.Join(root, "docs", "research", "profile-q80-resize.yaml")
+	if _, err := os.Stat(cfg); err != nil {
+		t.Fatal(err)
+	}
+	work := sharedDir(t)
+	run := func(tool string, args ...string) []byte {
+		t.Helper()
+		cmd := []string{"run", "--rm", "--network", "none", "--cpus=4", "--memory=8g",
+			"-v", work+":/work", "--entrypoint", tool, image}
+		out, err := exec.Command("docker", append(cmd, args...)...).CombinedOutput()
+		if err != nil {
+			t.Fatalf("%s: %v: %s", tool, err, out)
+		}
+		return out
+	}
+	// Same generator and metadata as the successful encoder pilot.
+	fixture := func(name, size string) {
+		t.Helper()
+		run("ffmpeg", "-hide_banner", "-nostdin", "-v", "error", "-filter_threads", "2",
+			"-f", "lavfi", "-i", "testsrc=size="+size+":rate=1,drawgrid=w=16:h=16:t=1:c=white@0.18",
+			"-frames:v", "1", "-c:v", "mjpeg", "-q:v", "2", "-pix_fmt", "yuvj444p", "-threads", "1", "/work/"+name)
+		run("exiftool", "-overwrite_original", "-Comment=", "/work/"+name)
+	}
+	fixture("tagged.jpg", "6000x4000")
+	run("exiftool", "-overwrite_original", "-Make=PilotCamera", "-Model=PilotModel",
+		"-DateTimeOriginal=2020:06:07 08:09:10", "-OffsetTimeOriginal=+02:00",
+		"-GPSLatitude=12.3456", "-GPSLatitudeRef=N", "-GPSLongitude=23.4567", "-GPSLongitudeRef=E",
+		"-Orientation#=1", "-ColorSpace#=1", "-ExifImageWidth=6000", "-ExifImageHeight=4000",
+		"-XMP-dc:Description=Resize pilot description", "-XMP-xmp:Rating=4", "/work/tagged.jpg")
+	fixture("portrait.jpg", "4000x6000")
+	fixture("small.jpg", "4032x3024")
+	tagged, err := os.ReadFile(filepath.Join(work, "tagged.jpg"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(work, "rotated.jpg"), tagged, 0o666); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(filepath.Join(work, "rotated.jpg"), 0o666); err != nil {
+		t.Fatal(err)
+	}
+	run("exiftool", "-overwrite_original", "-Orientation#=6", "/work/rotated.jpg")
+
+	saved := httpc
+	httpc = &http.Client{Timeout: 8 * time.Minute}
+	defer func() { httpc = saved }()
+	_, proxy := startOptimizer(t, map[string]string{
+		"IO_MODE": "proxy", "IO_TASKS_FILE": "/research/docs/research/profile-q80-resize.yaml",
+		"IO_PROXY_CONVERT_DOWNLOADS": "false",
+	}, true, sharedDir(t)+":/undone", root+":/research:ro", "--cpus=4", "--memory=8g")
+
+	// Read XMP/EXIF from the actual original returned by Immich as well as
+	// comparing the fields Immich extracted. Never use a preview as evidence
+	// of stored-original metadata.
+	tags := func(name string) map[string]any {
+		t.Helper()
+		raw := run("exiftool", "-j", "-G1", "-n", "-s", "-DateTimeOriginal",
+			"-OffsetTimeOriginal", "-Make", "-Model", "-GPSLatitude", "-GPSLongitude",
+			"-GPSLatitudeRef", "-GPSLongitudeRef", "-XMP-dc:Description", "-XMP-xmp:Rating", "/work/"+name)
+		var a []map[string]any
+		if err := json.Unmarshal(raw, &a); err != nil || len(a) != 1 {
+			t.Fatalf("metadata JSON: %v %s", err, raw)
+		}
+		delete(a[0], "SourceFile")
+		return a[0]
+	}
+	for _, tc := range []struct {
+		name string
+		optimized bool
+		width, height float64
+	}{
+		{"tagged.jpg", true, 4898, 3265},
+		{"portrait.jpg", true, 3265, 4898},
+		{"small.jpg", false, 4032, 3024},
+		{"rotated.jpg", false, 0, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(work, tc.name)
+			source, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			direct, u := newUser(t), newUser(t)
+			upload := func(owner *user, endpoint string) asset {
+				t.Helper()
+				status, body := owner.upload(t, endpoint, path, tc.name, nil)
+				if status != http.StatusCreated || body["id"] == "" {
+					t.Fatalf("upload: %d %s", status, body["_body"])
+				}
+				return owner.waitReady(t, body["id"])
+			}
+			a, b := upload(direct, immichURL), upload(u, proxy)
+			if !bytes.Equal(retirementOriginal(t, direct, immichURL, a.ID), source) {
+				t.Fatal("baseline original differs")
+			}
+			stored := retirementOriginal(t, u, immichURL, b.ID)
+			m := u.marker(t, b.ID)
+			ext := ".jpg"
+			if tc.optimized {
+				ext = ".jxl"
+				if b.OriginalMimeType != "image/jxl" || len(stored) >= len(source) ||
+					m == nil || m["original.sha1"] != fileSHA1(t, path) {
+					t.Fatal("expected actual smaller JXL and original provenance")
+				}
+			} else if !bytes.Equal(stored, source) || m != nil || b.OriginalFileName != tc.name || b.Checksum != a.Checksum {
+				t.Fatal("fallback did not retain original")
+			}
+			if b.IsTrashed || len(u.live(t)) != 1 || filepath.Ext(b.OriginalFileName) != ext {
+				t.Fatal("unexpected visible asset state")
+			}
+			localName := "stored-"+strings.TrimSuffix(tc.name, ".jpg")+ext
+			local := filepath.Join(work, localName)
+			if err := os.WriteFile(local, stored, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if b.Checksum != sha1Base64(t, local) {
+				t.Fatal("server checksum differs from actual bytes")
+			}
+			candidateDecode(t, local, false)
+			want, got := direct.videoFacts(t, a.ID), u.videoFacts(t, b.ID)
+			if tc.width > 0 && (got.Exif.Width == nil || got.Exif.Height == nil ||
+				*got.Exif.Width != tc.width || *got.Exif.Height != tc.height) {
+				t.Errorf("Immich EXIF dimensions %s x %s expected %gx%g", ptr(got.Exif.Width), ptr(got.Exif.Height), tc.width, tc.height)
+			}
+			if tc.name == "tagged.jpg" {
+				if want.Exif.Width == nil || want.Exif.Height == nil ||
+					*want.Exif.Width != 6000 || *want.Exif.Height != 4000 ||
+					ptr(want.Exif.Make) != "PilotCamera" || ptr(want.Exif.Model) != "PilotModel" ||
+					!near(want.Exif.Latitude, candidateFloat(12.3456)) || !near(want.Exif.Longitude, candidateFloat(23.4567)) ||
+					!strings.HasPrefix(want.Exif.DateTimeOriginal, "2020-06-07") {
+					t.Fatal("non-vacuous direct baseline missing expected metadata")
+				}
+				if want.Exif.DateTimeOriginal != got.Exif.DateTimeOriginal || want.LocalDateTime != got.LocalDateTime ||
+					want.FileCreatedAt != got.FileCreatedAt || ptr(want.Exif.TimeZone) != ptr(got.Exif.TimeZone) ||
+					ptr(want.Exif.Make) != ptr(got.Exif.Make) || ptr(want.Exif.Model) != ptr(got.Exif.Model) ||
+					!near(want.Exif.Latitude, got.Exif.Latitude) || !near(want.Exif.Longitude, got.Exif.Longitude) {
+					t.Error("Immich extracted metadata differs from direct baseline")
+				}
+				before, after := tags(tc.name), tags(localName)
+				if before["XMP-dc:Description"] != "Resize pilot description" ||
+					before["XMP-xmp:Rating"] != float64(4) || !reflect.DeepEqual(before, after) {
+					t.Errorf("stored EXIF/XMP mismatch: %v vs %v", before, after)
+				}
+			}
+			status, h, preview := candidateMediaGet(t, u, b.ID+"/thumbnail?size=preview", "")
+			if status != http.StatusOK || len(preview) == 0 || !strings.HasPrefix(h.Get("Content-Type"), "image/") {
+				t.Fatal("preview unavailable")
+			}
+			p := filepath.Join(sharedDir(t), "preview.media")
+			if err := os.WriteFile(p, preview, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			candidateDecode(t, p, false)
+
+			// Real sync stream/ACK with an API client model, not the mobile app.
+			lines := syncThrough(t, u, proxy)
+			hidden := hiddenLines(lines)
+			real := false
+			for _, l := range lines {
+				if l.Type == "AssetV2" && l.Data["id"] == b.ID {
+					real = l.Data["checksum"] == b.Checksum && l.Data["deletedAt"] == nil && l.Data["visibility"] == "timeline"
+				}
+			}
+			if !real {
+				t.Fatal("live original server asset absent from sync")
+			}
+			if tc.optimized {
+				if len(hidden) != 1 || hidden[0].Data["checksum"] != a.Checksum ||
+					hidden[0].Data["ownerId"] != u.id || hidden[0].Data["deletedAt"] != nil || hidden[0].Data["id"] == b.ID {
+					t.Fatal("original identity alias missing or incorrect")
+				}
+			} else if len(hidden) != 0 {
+				t.Fatal("fallback has unexpected optimizer alias")
+			}
+			ackAll(t, u, proxy, lines)
+			settle(t, u, proxy)
+			status, body := u.upload(t, proxy, path, tc.name, nil)
+			if status != http.StatusOK || body["status"] != "duplicate" || body["id"] != b.ID || len(u.live(t)) != 1 {
+				t.Fatalf("repeat upload not deduplicated: %d %s", status, body["_body"])
+			}
+			after, err := os.ReadFile(path)
+			if err != nil || !bytes.Equal(source, after) {
+				t.Fatal("source changed")
+			}
+			t.Logf("Q80_SERVER case=%s input=%d stored=%d optimized=%t metadata_dimensions=%s x %s preview=PASS sync_ack=PASS duplicate=PASS", tc.name, len(source), len(stored), tc.optimized, ptr(got.Exif.Width), ptr(got.Exif.Height))
+		})
+	}
+}

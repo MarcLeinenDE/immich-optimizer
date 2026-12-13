@@ -1,4 +1,4 @@
-name: Q80 high-resolution JPEG metadata pilot
+name: Q80 high-resolution JPEG Immich integration
 
 on:
   push:
@@ -15,7 +15,7 @@ concurrency:
 jobs:
   photo-pilot:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -34,3 +34,6 @@ jobs:
           docker run --rm --network none --cpus=4 --memory=8g \
             -v "$PWD:/research:ro" --entrypoint sh immich-optimizer:photo-pilot \
             /research/scripts/profile-q80-resize-test.sh
+
+      - name: Actual Immich resize metadata preview and sync
+        run: scripts/e2e-test.sh immich-optimizer:photo-pilot -v -run '^TestCandidateQ80ResizeServer$'
