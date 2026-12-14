@@ -23,7 +23,7 @@ type candidateStorage struct {
 	Original, Encoded, Images, Other, Total int64
 }
 
-func candidateAssetStorage(t *testing.T, u *user, id, label string, original []byte) candidateStorage {
+func candidateAssetStorage(t *testing.T, u *user, id, label string, original []byte, expectDirectPlayback bool) candidateStorage {
 	t.Helper()
 	uuid := regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
 	if !uuid.MatchString(id) || !uuid.MatchString(u.id) {
@@ -70,16 +70,26 @@ func candidateAssetStorage(t *testing.T, u *user, id, label string, original []b
 		if result.ReadOnly!="on" || result.Files==nil { t.Fatal("storage query not verified read-only or missing file list") }
 		return result.Files
 	}
-	// The test server's default policy generated encoded_video in F128.
-	// Wait for the real persisted file row, not merely a ready thumbhash.
-	// Fail explicitly if the expected derivative is absent on this policy.
+	// Compatible AVC under this policy may be played directly, without
+	// encoded_video. Only the known direct AVC baseline expects this.
+	// Require a stable inventory and independently verify playback bytes.
 	var rows []entry
 	deadline:=time.Now().Add(3*time.Minute)
+	stable:=0
+	var last string
 	for {
 		rows=readRows()
 		have:=map[string]bool{}
 		for _, f:=range rows { have[f.Kind]=true }
-		if have["original"] && have["encoded_video"] && have["thumbnail"] && have["preview"] { break }
+		ready:=have["original"] && have["thumbnail"] && have["preview"] &&
+			(have["encoded_video"] != expectDirectPlayback)
+		serialized,err:=json.Marshal(rows)
+		if err!=nil { t.Fatal(err) }
+		if ready {
+			if last==string(serialized) { stable++ } else { stable=1 }
+		} else { stable=0 }
+		last=string(serialized)
+		if stable>=3 { break }
 		if time.Now().After(deadline) { t.Fatalf("incomplete persisted video inventory for %s: %v",label,have) }
 		time.Sleep(time.Second)
 	}
@@ -87,6 +97,13 @@ func candidateAssetStorage(t *testing.T, u *user, id, label string, original []b
 	if status!=http.StatusOK || len(playback)==0 || !strings.HasPrefix(h.Get("Content-Type"),"video/") {
 		t.Fatalf("storage playback unavailable: HTTP %d",status)
 	}
+	if expectDirectPlayback && !bytes.Equal(playback,original) {
+		t.Fatal("expected original bytes for direct AVC playback")
+	}
+	// Recheck after playback so a newly registered derivative cannot be
+	// silently omitted from the measured snapshot.
+	after,err:=json.Marshal(readRows())
+	if err!=nil || string(after)!=last { t.Fatal("persisted inventory changed during playback") }
 	var total candidateStorage
 	seen:=map[string]bool{}
 	for _, f:=range rows {
@@ -112,10 +129,12 @@ func candidateAssetStorage(t *testing.T, u *user, id, label string, original []b
 		total.Total+=n
 		t.Logf("B2_STORAGE_FILE case=%s kind=%s bytes=%d",label,f.Kind,n)
 	}
-	if total.Original!=int64(len(original)) || total.Encoded!=int64(len(playback)) {
+	expectedEncoded:=int64(len(playback))
+	if expectDirectPlayback { expectedEncoded=0 }
+	if total.Original!=int64(len(original)) || total.Encoded!=expectedEncoded {
 		t.Fatal("missing or duplicate original/encoded file")
 	}
-	t.Logf("B2_STORAGE case=%s original=%d encoded=%d images=%d other=%d total=%d physical_http_hash=PASS",
-		label,total.Original,total.Encoded,total.Images,total.Other,total.Total)
+	t.Logf("B2_STORAGE case=%s original=%d encoded=%d images=%d other=%d total=%d direct_playback=%t physical_http_hash=PASS",
+		label,total.Original,total.Encoded,total.Images,total.Other,total.Total,expectDirectPlayback)
 	return total
 }

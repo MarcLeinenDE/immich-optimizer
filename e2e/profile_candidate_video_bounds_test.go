@@ -134,7 +134,7 @@ func TestCandidateVideoBounds(t *testing.T) {
 	direct.waitReady(t,directID)
 	if !bytes.Equal(retirementOriginal(t,direct,immichURL,directID),original) { t.Fatal("baseline differs") }
 	want:=direct.videoFacts(t,directID)
-	baselineStorage := candidateAssetStorage(t,direct,directID,"direct-4k",original)
+	baselineStorage := candidateAssetStorage(t,direct,directID,"direct-4k",original,false)
 	storageTotals:=map[int]candidateStorage{}
 	sizes:=map[int]int{}
 	for _, tc:=range []struct{ bound,w,h int; endpoint string }{{1080,1080,1920,p1080},{1440,1440,2560,p1440}} {
@@ -173,7 +173,7 @@ func TestCandidateVideoBounds(t *testing.T) {
 			candidatePlayback(t,u,id,fmt.Sprint(tc.bound),stored,sourceProbe)
 			status, body=u.upload(t,tc.endpoint,control,"control.mp4",nil)
 			if status!=http.StatusOK||body["id"]!=id||len(u.live(t))!=1 { t.Fatal("repeat upload not deduplicated") }
-			storageTotals[tc.bound]=candidateAssetStorage(t,u,id,fmt.Sprint(tc.bound),stored)
+			storageTotals[tc.bound]=candidateAssetStorage(t,u,id,fmt.Sprint(tc.bound),stored,false)
 			sizes[tc.bound]=len(stored)
 			t.Logf("B2_BOUND bound=%d bytes=%d->%d gbh=%.6f frames=%d pts=PASS playback=PASS duplicate=PASS",
 				tc.bound,len(original),len(stored),float64(len(stored))/1e9*3600/duration,len(actual))
@@ -234,7 +234,7 @@ func TestCandidateVideoBounds(t *testing.T) {
 			if ds!=http.StatusCreated || db["id"]=="" { t.Fatalf("small baseline upload: %d",ds) }
 			directSmall.waitReady(t,db["id"])
 			if !bytes.Equal(retirementOriginal(t,directSmall,immichURL,db["id"]),before) { t.Fatal("small direct original mismatch") }
-			smallBaseline := candidateAssetStorage(t,directSmall,db["id"],"direct-"+tc.name,before)
+			smallBaseline := candidateAssetStorage(t,directSmall,db["id"],"direct-"+tc.name,before,tc.codec=="libx264")
 			// Independently encode the efficient source with the exact same
 			// 1440p task parameters to demonstrate the size rejection,
 			// rather than mistaking a metadata bypass for a no-gain pass.
@@ -284,7 +284,7 @@ func TestCandidateVideoBounds(t *testing.T) {
 			status,body = u.upload(t,p1440,path,tc.name,nil)
 			if status != http.StatusOK || body["id"] != id || len(u.live(t)) != 1 { t.Fatal("small video duplicate mismatch") }
 			if !bytes.Equal(read(path),before) { t.Fatal("generated source changed") }
-			smallStorage := candidateAssetStorage(t,u,id,tc.name,stored)
+			smallStorage := candidateAssetStorage(t,u,id,tc.name,stored,false)
 			t.Logf("B2_SMALL_TOTAL_COMPARE case=%s baseline=%d candidate=%d saving_percent=%.3f",tc.name,smallBaseline.Total,smallStorage.Total,100*(1-float64(smallStorage.Total)/float64(smallBaseline.Total)))
 			t.Logf("B2_SMALL case=%s input=%d stored=%d keep=%t geometry=%dx%d frames=%d range=%s playback=PASS duplicate=PASS",
 				tc.name,len(before),len(stored),tc.keep,v.Width,v.Height,len(actual),v.Range)
