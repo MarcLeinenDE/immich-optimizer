@@ -53,5 +53,4 @@ jobs:
           test "$(git hash-object "$RUNNER_TEMP/real-fixtures/book.jpg")" = c5ec7f83cd095a9fcef2b0747752f2f109110d7a
       - name: Verify combined TIFF and normal-media controls
         run: |
-          IO_PILOT_FIXTURES="$RUNNER_TEMP/real-fixtures" scripts/e2e-test.sh immich-optimizer:tiff-pilot -v -run '^TestCandidateSoftwareTIFF(Server|MixedTimeline)
-
+          IO_PILOT_FIXTURES="$RUNNER_TEMP/real-fixtures" scripts/e2e-test.sh immich-optimizer:tiff-pilot -v -run '^TestCandidateSoftwareTIFF(Server|MixedTimeline)$'
