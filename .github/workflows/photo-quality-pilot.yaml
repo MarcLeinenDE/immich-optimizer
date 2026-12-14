@@ -1,4 +1,4 @@
-name: Software video total storage risk
+name: Software AVC direct playback storage alternative
 
 on:
   push:
@@ -36,6 +36,6 @@ jobs:
             https://raw.githubusercontent.com/immich-app/test-assets/2228520c31c6cbc8df69698e129e308b9fc59c96/videos/waterfall.mp4 \
             -o "$RUNNER_TEMP/real-fixtures/waterfall.mp4"
           test "$(git hash-object "$RUNNER_TEMP/real-fixtures/waterfall.mp4")" = f85f8b0741f7f778a3f082f6ef22113a5a309196
-      - name: Bounded software storage characterization
+      - name: Verify bounded AVC storage alternative
         run: |
-          IO_PILOT_FIXTURES="$RUNNER_TEMP/real-fixtures" scripts/e2e-test.sh immich-optimizer:photo-pilot -v -run '^TestCandidateVideoTotalStorageRisk$'
+          IO_PILOT_FIXTURES="$RUNNER_TEMP/real-fixtures" scripts/e2e-test.sh immich-optimizer:photo-pilot -v -run '^TestCandidateVideoAVCStorageGuard$'

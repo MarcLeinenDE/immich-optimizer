@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -17,6 +18,18 @@ import (
 // whereas a smaller HEVC candidate can cause an additional H.264 derivative.
 // Keep the original public fixture read-only and use only disposable users.
 func TestCandidateVideoTotalStorageRisk(t *testing.T) {
+	candidateVideoStorageComparison(t, false)
+}
+
+// Separate research-only alternative for AVC inputs. Keeping the original
+// codec avoids introducing a playback copy under the tested server policy.
+// This is not a generally safe profile or a new default.
+func TestCandidateVideoAVCStorageGuard(t *testing.T) {
+	candidateVideoStorageComparison(t, true)
+}
+
+func candidateVideoStorageComparison(t *testing.T, preserveAVC bool) {
+	t.Helper()
 	dir := os.Getenv("IO_PILOT_FIXTURES")
 	if dir == "" {
 		t.Fatal("set IO_PILOT_FIXTURES to verified public media")
@@ -42,7 +55,15 @@ func TestCandidateVideoTotalStorageRisk(t *testing.T) {
 	saved := httpc
 	httpc = &http.Client{Timeout: 8 * time.Minute}
 	defer func() { httpc = saved }()
-	proxy := candidatePilotProxy(t, candidatePilotTasks)
+	tasks := candidatePilotTasks
+	if preserveAVC {
+		old := "-c:v libx265 -preset fast -crf 23 -x265-params pools=2:frame-threads=2:log-level=error"
+		if strings.Count(tasks, old) != 1 {
+			t.Fatal("expected exact single encoder substitution")
+		}
+		tasks = strings.Replace(tasks, old, "-c:v libx264 -preset fast -crf 23 -threads 2", 1)
+	}
+	proxy := candidatePilotProxy(t, tasks)
 	// Three bounded ordinary AVC quality settings; not a search across
 	// arbitrary codecs, settings or timings. Stop on a proven counterexample.
 	observedGrowth := false
@@ -102,9 +123,29 @@ func TestCandidateVideoTotalStorageRisk(t *testing.T) {
 					t.Fatal("optimized checksum mismatch")
 				}
 				candidateDecode(t, output, true)
+				if preserveAVC {
+					probe := candidatePlaybackProbe(t, output)
+					count := 0
+					for _, stream := range probe.Streams {
+						if stream.Type == "video" {
+							count++
+							if stream.Codec != "h264" {
+								t.Fatal("AVC alternative changed video codec")
+							}
+						}
+					}
+					if count != 1 {
+						t.Fatal("expected one AVC video stream")
+					}
+					want, got := direct.videoFacts(t, directID), u.videoFacts(t, id)
+					if want.Width != got.Width || want.Height != got.Height || want.Width <= 0 || want.Height <= 0 ||
+						want.FileCreatedAt != got.FileCreatedAt || want.LocalDateTime != got.LocalDateTime {
+						t.Fatalf("AVC dimensions or timestamps changed: direct=%+v candidate=%+v", want, got)
+					}
+				}
 			}
 			candidatePlayback(t, u, id, "risk-"+crf, stored, sourceProbe)
-			actual := candidateAssetStorage(t, u, id, "risk-proxy-"+crf, stored, kept)
+			actual := candidateAssetStorage(t, u, id, "risk-proxy-"+crf, stored, kept || preserveAVC)
 			if !bytes.Equal(read(name), before) {
 				t.Fatal("generated source changed")
 			}
@@ -125,19 +166,25 @@ func TestCandidateVideoTotalStorageRisk(t *testing.T) {
 			if growth {
 				observedGrowth = true
 			}
+			if preserveAVC && actual.Total > baseline.Total {
+				t.Errorf("AVC alternative increased linked storage: %d -> %d", baseline.Total, actual.Total)
+			}
 			t.Logf("TOTAL_STORAGE_CASE crf=%s input=%d stored=%d direct_total=%d proxy_total=%d delta=%d kept=%t growth=%t",
 				crf, len(before), len(stored), baseline.Total, actual.Total, actual.Total-baseline.Total, kept, growth)
 		})
-		if observedGrowth {
+		if observedGrowth && !preserveAVC {
 			break
 		}
 	}
 	// A characterization run can pass with a demonstrated gap. Never
 	// represent a successful measurement as proof of the product guarantee.
+	if preserveAVC && (compared != 3 || optimized == 0) {
+		t.Errorf("AVC alternative needs all three comparisons and at least one smaller stored candidate: compared=%d optimized=%d", compared, optimized)
+	}
 	if compared == 0 {
 		t.Fatal("no storage comparisons completed")
 	}
-	t.Logf("TOTAL_STORAGE_FINDING compared=%d optimized=%d counterexample=%t", compared, optimized, observedGrowth)
+	t.Logf("TOTAL_STORAGE_FINDING preserve_avc=%t compared=%d optimized=%d counterexample=%t", preserveAVC, compared, optimized, observedGrowth)
 	if !observedGrowth {
 		t.Log("TOTAL_STORAGE_LIMIT no counterexample in bounded controls; general guarantee unproven")
 	}
