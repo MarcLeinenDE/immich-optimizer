@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -103,6 +104,30 @@ func candidateAndroidDropMotion(t *testing.T, proxy string, combined bool) {
 // predicate may bypass this fixture; a bypass is not proof of video compression.
 func TestCandidateAppleLivePair(t *testing.T) {
 	proxy := candidatePilotProxy(t, candidatePilotTasks)
+	candidateAppleLivePair(t, proxy, false)
+}
+
+const candidateSoftwarePairedProfile = "/research/docs/research/profile-software-media-paired.yaml"
+
+func candidatePairedProxy(t *testing.T) string {
+	t.Helper()
+	root, err := filepath.Abs("..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, proxy := startOptimizer(t, map[string]string{
+		"IO_MODE": "proxy", "IO_TASKS_FILE": candidateSoftwarePairedProfile,
+		"IO_PROXY_CONVERT_DOWNLOADS": "false",
+	}, true, sharedDir(t)+":/undone", root+":/research:ro", "--cpus=4", "--memory=8g")
+	return proxy
+}
+
+func TestCandidateSoftwareApplePair(t *testing.T) {
+	candidateAppleLivePair(t, candidatePairedProxy(t), true)
+}
+
+func candidateAppleLivePair(t *testing.T, proxy string, combined bool) {
+	t.Helper()
 	videoPath := filepath.Join(mediaDir, "live.mov")
 	photoPath := filepath.Join(mediaDir, "live.jpg")
 	read := func(path string) []byte {
@@ -153,8 +178,8 @@ func TestCandidateAppleLivePair(t *testing.T) {
 				}
 				changed := !bytes.Equal(stored, entry.source)
 				m := u.marker(t, entry.id)
-				if tc.name == "direct" && changed {
-					t.Fatal("native baseline changed original")
+				if (tc.name == "direct" || (combined && entry.id == vid)) && changed {
+					t.Fatal("native baseline or protected paired video changed original")
 				}
 				if changed && (len(stored) >= len(entry.source) || m == nil || m["original.sha1"] != fileSHA1(t, entry.path)) {
 					t.Fatal("changed member missing smaller size or original provenance")
@@ -165,6 +190,27 @@ func TestCandidateAppleLivePair(t *testing.T) {
 				}
 				if a.Checksum != sha1Base64(t, local) {
 					t.Fatal("stored member checksum mismatch")
+				}
+				if combined && entry.id == pid && changed {
+					// The strict Q80 gate must not silently erase the pairing
+					// identifier if this fixture carries it in still metadata.
+					identifier := func(file string) string {
+						t.Helper()
+						dir, err := filepath.Abs(filepath.Dir(file))
+						if err != nil {
+							t.Fatal(err)
+						}
+						out, err := exec.Command("docker", "run", "--rm", "--network", "none",
+							"-v", dir+":/media:ro", "--entrypoint", "exiftool", image,
+							"-s3", "-ContentIdentifier", "/media/"+filepath.Base(file)).CombinedOutput()
+						if err != nil {
+							t.Fatalf("identifier inspection: %v: %s", err, out)
+						}
+						return strings.TrimSpace(string(out))
+					}
+					if originalID := identifier(entry.path); originalID != "" && identifier(local) != originalID {
+						t.Fatal("paired photo identifier lost")
+					}
 				}
 				if entry.id == vid {
 					candidateDecode(t, local, true)
@@ -252,4 +298,70 @@ func TestCandidateSoftwareMotionLibrary(t *testing.T) {
 		t.Fatal("reference changed")
 	}
 	t.Logf("ANDROID_LIBRARY input=%d still=%d video=%d link_preserved=true trash_retained=true", len(source), len(stored), len(video))
+}
+
+// A separate A/V-only control isolates the container-tag protection from
+// the existing extra-track and HDR checks. It is not a real Live Photo.
+func TestCandidateSoftwareAppleVideoTag(t *testing.T) {
+	work := sharedDir(t)
+	run := func(tool string, args ...string) string {
+		t.Helper()
+		cmd := []string{"run", "--rm", "--network", "none", "--memory=2g", "--cpus=2",
+			"-v", work+":/work", "--entrypoint", tool, image}
+		out, err := exec.Command("docker", append(cmd, args...)...).CombinedOutput()
+		if err != nil {
+			t.Fatalf("%s: %v: %s", tool, err, out)
+		}
+		return string(out)
+	}
+	run("ffmpeg", "-v", "error", "-nostdin", "-f", "lavfi", "-i", "testsrc2=size=720x480:rate=30",
+		"-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000", "-t", "3",
+		"-c:v", "libx264", "-preset", "fast", "-crf", "10", "-threads", "2",
+		"-pix_fmt", "yuv420p", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709",
+		"-c:a", "aac", "-b:a", "128k", "/work/ordinary.mov")
+	run("ffmpeg", "-v", "error", "-nostdin", "-i", "/work/ordinary.mov", "-map", "0", "-c", "copy",
+		"-movflags", "+use_metadata_tags", "-metadata", "com.apple.quicktime.content.identifier=synthetic-pair-control",
+		"/work/tagged.mov")
+	if !strings.Contains(run("ffprobe", "-v", "error", "-show_format", "-of", "json", "/work/tagged.mov"),
+		"synthetic-pair-control") {
+		t.Fatal("missing protected input tag")
+	}
+	proxy := candidatePairedProxy(t)
+	for _, name := range []string{"ordinary.mov", "tagged.mov"} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(work, name)
+			source, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			u := newUser(t)
+			status, body := u.upload(t, proxy, path, name, nil)
+			if status != http.StatusCreated || body["id"] == "" {
+				t.Fatalf("upload: %d %s", status, body["_body"])
+			}
+			a := u.waitReady(t, body["id"])
+			stored := retirementOriginal(t, u, immichURL, a.ID)
+			m := u.marker(t, a.ID)
+			if name == "tagged.mov" {
+				if !bytes.Equal(stored, source) || m != nil || a.Checksum != sha1Base64(t, path) {
+					t.Fatal("Apple identifier control must be retained exactly")
+				}
+			} else if len(stored) >= len(source) || m == nil || m["original.sha1"] != fileSHA1(t, path) {
+				t.Fatal("ordinary A/V control must still optimize")
+			}
+			local := filepath.Join(work, "stored-"+name+filepath.Ext(a.OriginalFileName))
+			if err := os.WriteFile(local, stored, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if a.IsTrashed || a.Checksum != sha1Base64(t, local) {
+				t.Fatal("stored video state or checksum mismatch")
+			}
+			candidateDecode(t, local, true)
+			after, err := os.ReadFile(path)
+			if err != nil || !bytes.Equal(source, after) {
+				t.Fatal("reference changed")
+			}
+			t.Logf("APPLE_TAG case=%s input=%d stored=%d protected=%t", name, len(source), len(stored), name == "tagged.mov")
+		})
+	}
 }
