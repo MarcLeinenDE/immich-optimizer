@@ -3,6 +3,7 @@
 package e2e
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
@@ -30,8 +31,11 @@ func candidateAssetStorage(t *testing.T, u *user, id, label string, original []b
 	}
 	docker := func(args ...string) string {
 		t.Helper()
-		out, err := exec.Command("docker", args...).CombinedOutput()
-		if err != nil { t.Fatalf("isolated storage inspection: %v: %s", err, out) }
+		var stderr bytes.Buffer
+		cmd := exec.Command("docker", args...)
+		cmd.Stderr = &stderr
+		out, err := cmd.Output()
+		if err != nil { t.Fatalf("isolated storage inspection: %v: %s", err, stderr.String()) }
 		return strings.TrimSpace(string(out))
 	}
 	container := func(service string) string {
@@ -44,7 +48,7 @@ func candidateAssetStorage(t *testing.T, u *user, id, label string, original []b
 	db, server := container("database"), container("immich-server")
 	// Select every physical file linked to the target asset. Use owner
 	// constraint even though this database contains only disposable fixtures.
-	query := fmt.Sprintf(`SELECT coalesce(json_agg(row_to_json(f) ORDER BY f.kind,f.path),'[]'::json) FROM (
+	query := fmt.Sprintf(`SELECT json_build_object('read_only',current_setting('transaction_read_only'),'files',coalesce(json_agg(row_to_json(f) ORDER BY f.kind,f.path),'[]'::json)) FROM (
 		SELECT 'original' AS kind, a."originalPath" AS path FROM asset a WHERE a.id='%s' AND a."ownerId"='%s'
 		UNION ALL
 		SELECT af.type::text, af.path FROM asset_file af JOIN asset a ON a.id=af."assetId" WHERE a.id='%s' AND a."ownerId"='%s'
@@ -52,11 +56,19 @@ func candidateAssetStorage(t *testing.T, u *user, id, label string, original []b
 	type entry struct { Kind string `json:"kind"`; Path string `json:"path"` }
 	readRows := func() []entry {
 		t.Helper()
-		raw := docker("exec", db, "psql", "-X", "-qAt", "-v", "ON_ERROR_STOP=1",
-			"-U", "postgres", "-d", "immich", "-c", "BEGIN READ ONLY; "+query+"; COMMIT;")
-		var rows []entry
-		if err:=json.Unmarshal([]byte(raw), &rows); err!=nil { t.Fatalf("storage rows: %v",err) }
-		return rows
+		// One SELECT result, not a multi-statement -c ending in COMMIT.
+		// PGOPTIONS makes the session read-only before executing the SELECT.
+		raw := docker("exec", "-e", "PGOPTIONS=-c default_transaction_read_only=on", db,
+			"psql", "-X", "-qAt", "-v", "ON_ERROR_STOP=1", "-U", "postgres", "-d", "immich", "-c", query)
+		var result struct {
+			ReadOnly string `json:"read_only"`
+			Files []entry `json:"files"`
+		}
+		if err:=json.Unmarshal([]byte(raw), &result); err!=nil {
+			t.Fatalf("storage rows: %v (stdout bytes=%d)",err,len(raw))
+		}
+		if result.ReadOnly!="on" || result.Files==nil { t.Fatal("storage query not verified read-only or missing file list") }
+		return result.Files
 	}
 	// The test server's default policy generated encoded_video in F128.
 	// Wait for the real persisted file row, not merely a ready thumbhash.
