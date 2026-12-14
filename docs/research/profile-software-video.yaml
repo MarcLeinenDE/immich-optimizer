@@ -1,0 +1,61 @@
+# Research-only software video candidate. Not a complete or released profile.
+# Retain the codec of eligible ordinary AVC/HEVC; keep everything else intact.
+# This avoids one demonstrated codec-switch risk, not all derivative growth.
+motion_photos: keep
+gain_maps: skip
+tasks:
+- name: software-sdr-same-codec
+  extensions: [mp4, mov]
+  command: |
+    set -eu
+    src="{{.src_folder}}/{{.name}}.{{.extension}}"
+    dst="{{.dst_folder}}/{{.name}}"
+    if ! info=$(ffprobe -v error -show_streams -of json "$src"); then
+      cp "$src" "$dst.{{.extension}}"
+      exit 0
+    fi
+    if printf '%s' "$info" | jq -e '
+         [.streams[] | select(.codec_type == "video")] as $v |
+         ($v|length)==1 and
+         ($v[0].codec_name=="h264" or $v[0].codec_name=="hevc") and
+         ($v[0].color_transfer=="bt709") and
+         ($v[0].color_primaries=="bt709") and
+         ($v[0].color_space=="bt709") and
+         ($v[0].pix_fmt=="yuv420p" or $v[0].pix_fmt=="yuvj420p") and
+         all($v[0].side_data_list[]?; .side_data_type=="Display Matrix") and
+         all(.streams[]; .codec_type=="video" or .codec_type=="audio")
+       ' >/dev/null; then
+      codec=$(printf '%s' "$info" | jq -er '.streams[] | select(.codec_type=="video") | .codec_name')
+      case "$codec" in
+        h264) set -- -c:v libx264 -preset fast -crf 23 -threads 2 ;;
+        hevc) set -- -c:v libx265 -preset fast -crf 23 -x265-params pools=2:frame-threads=2:log-level=error ;;
+        *) exit 1 ;;
+      esac
+      echo "SOFTWARE_VIDEO_ROUTE codec=$codec"
+      ffmpeg -hide_banner -nostdin -v error -filter_threads 2 -i "$src" \
+        -map 0:v:0 -map '0:a?' \
+        -vf "scale=w='min(iw,if(gte(iw,ih),1920,1080))':h='min(ih,if(gte(iw,ih),1080,1920))':force_original_aspect_ratio=decrease:force_divisible_by=2:flags=lanczos,setsar=1" \
+        "$@" \
+        -pix_fmt yuv420p -fps_mode passthrough -enc_time_base demux \
+        -c:a aac -b:a 128k -movflags +faststart "$dst.mp4"
+    else
+      rc=$?
+      # jq false (1) is a conservative bypass, not a broken predicate.
+      if [ "$rc" -ne 1 ]; then exit "$rc"; fi
+      cp "$src" "$dst.{{.extension}}"
+    fi
+- name: keep-video-on-task-failure
+  motion_photos: keep
+  gain_maps: keep
+  extensions: [mp4, mov]
+  command: ""
+- name: keep-jpeg
+  motion_photos: keep
+  gain_maps: keep
+  extensions: [jpg, jpeg]
+  command: ""
+- name: keep-other-supported-media
+  motion_photos: keep
+  gain_maps: keep
+  command: ""
+  extensions: [3fr, ari, arw, cap, cin, cr2, cr3, crw, dcr, dng, erf, fff, iiq, k25, kdc, mrw, nef, nrw, orf, ori, pef, psd, raf, raw, rw2, rwl, sr2, srf, srw, x3f, avif, bmp, gif, jfif, png, webp, heic, heif, hif, insp, jp2, jpe, jxl, mpo, svg, tif, tiff, 3gp, 3gpp, avi, flv, insv, m2t, m2ts, m4v, mkv, mpe, mpeg, mpg, mts, mxf, ts, vob, webm, wmv]

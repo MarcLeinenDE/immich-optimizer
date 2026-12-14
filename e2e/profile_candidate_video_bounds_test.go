@@ -20,6 +20,23 @@ import (
 // Compare the two bounded test-only profiles on the same real A/V control.
 // The original phone clip with extra streams and the HDR fixture remain protected.
 func TestCandidateVideoBounds(t *testing.T) {
+	candidateVideoBounds(t, false)
+}
+
+// One mixed-codec profile, not another 1080/1440 comparison.
+func TestCandidateVideoSoftwareRouting(t *testing.T) {
+	candidateVideoBounds(t, true)
+}
+
+func softwareVideoTasks(t *testing.T) string {
+	t.Helper()
+	data,err:=os.ReadFile(filepath.Join("..","docs","research","profile-software-video.yaml"))
+	if err!=nil { t.Fatal(err) }
+	return string(data)
+}
+
+func candidateVideoBounds(t *testing.T, routing bool) {
+	t.Helper()
 	dir := os.Getenv("IO_PILOT_FIXTURES")
 	if dir == "" {
 		t.Fatal("set IO_PILOT_FIXTURES to verified public media")
@@ -52,8 +69,11 @@ func TestCandidateVideoBounds(t *testing.T) {
 	saved := httpc
 	httpc = &http.Client{Timeout: 8*time.Minute}
 	defer func() { httpc = saved }()
-	p1080 := candidatePilotProxy(t, candidatePilotTasks)
-	p1440 := candidatePilotProxy(t, tasks1440)
+	tasks1080:=candidatePilotTasks
+	if routing { tasks1080=softwareVideoTasks(t) }
+	p1080 := candidatePilotProxy(t, tasks1080)
+	p1440:=p1080
+	if !routing { p1440=candidatePilotProxy(t, tasks1440) }
 	read := func(path string) []byte {
 		t.Helper()
 		b, err := os.ReadFile(path)
@@ -137,7 +157,9 @@ func TestCandidateVideoBounds(t *testing.T) {
 	baselineStorage := candidateAssetStorage(t,direct,directID,"direct-4k",original,false)
 	storageTotals:=map[int]candidateStorage{}
 	sizes:=map[int]int{}
-	for _, tc:=range []struct{ bound,w,h int; endpoint string }{{1080,1080,1920,p1080},{1440,1440,2560,p1440}} {
+	bounds:=[]struct{ bound,w,h int; endpoint string }{{1080,1080,1920,p1080},{1440,1440,2560,p1440}}
+	if routing { bounds=bounds[:1] }
+	for _, tc:=range bounds {
 		t.Run(fmt.Sprint(tc.bound),func(t *testing.T){
 			u:=newUser(t)
 			status, body:=u.upload(t,tc.endpoint,control,"control.mp4",nil)
@@ -174,6 +196,7 @@ func TestCandidateVideoBounds(t *testing.T) {
 			status, body=u.upload(t,tc.endpoint,control,"control.mp4",nil)
 			if status!=http.StatusOK||body["id"]!=id||len(u.live(t))!=1 { t.Fatal("repeat upload not deduplicated") }
 			storageTotals[tc.bound]=candidateAssetStorage(t,u,id,fmt.Sprint(tc.bound),stored,false)
+			if routing && storageTotals[tc.bound].Total>baselineStorage.Total { t.Error("mixed profile increased 4K linked storage") }
 			sizes[tc.bound]=len(stored)
 			t.Logf("B2_BOUND bound=%d bytes=%d->%d gbh=%.6f frames=%d pts=PASS playback=PASS duplicate=PASS",
 				tc.bound,len(original),len(stored),float64(len(stored))/1e9*3600/duration,len(actual))
@@ -239,9 +262,11 @@ func TestCandidateVideoBounds(t *testing.T) {
 			// 1440p task parameters to demonstrate the size rejection,
 			// rather than mistaking a metadata bypass for a no-gain pass.
 			if tc.keep {
+				filterForNoGain:=filter1440
+				if routing { filterForNoGain=filter1080 }
 				run("ffmpeg", "-hide_banner", "-nostdin", "-v", "error", "-filter_threads", "2",
 					"-i", "/work/"+tc.name, "-map", "0:v:0", "-map", "0:a?",
-					"-vf", filter1440+":force_original_aspect_ratio=decrease:force_divisible_by=2:flags=lanczos,setsar=1",
+					"-vf", filterForNoGain+":force_original_aspect_ratio=decrease:force_divisible_by=2:flags=lanczos,setsar=1",
 					"-c:v", "libx265", "-preset", "fast", "-crf", "23",
 					"-x265-params", "pools=2:frame-threads=2:log-level=error",
 					"-pix_fmt", "yuv420p", "-fps_mode", "passthrough", "-enc_time_base", "demux",
@@ -271,7 +296,9 @@ func TestCandidateVideoBounds(t *testing.T) {
 			if a.Checksum != sha1Base64(t,local) { t.Fatal("stored checksum mismatch") }
 			if !tc.keep && m["latest.sha1"] != fileSHA1(t,local) { t.Fatal("stored provenance mismatch") }
 			v := probe(name)
-			if v.Width != tc.w || v.Height != tc.h || v.Codec != "hevc" || !isSDR420(v) || v.Range != input.Range {
+			wantCodec:="hevc"
+			if routing && tc.codec=="libx264" { wantCodec="h264" }
+			if v.Width != tc.w || v.Height != tc.h || v.Codec != wantCodec || !isSDR420(v) || v.Range != input.Range {
 				t.Fatalf("small video dimensions/color changed: source=%+v stored=%+v",input,v)
 			}
 			actual := pts(name)
@@ -284,7 +311,8 @@ func TestCandidateVideoBounds(t *testing.T) {
 			status,body = u.upload(t,p1440,path,tc.name,nil)
 			if status != http.StatusOK || body["id"] != id || len(u.live(t)) != 1 { t.Fatal("small video duplicate mismatch") }
 			if !bytes.Equal(read(path),before) { t.Fatal("generated source changed") }
-			smallStorage := candidateAssetStorage(t,u,id,tc.name,stored,false)
+			smallStorage := candidateAssetStorage(t,u,id,tc.name,stored,routing && tc.codec=="libx264")
+			if routing && smallStorage.Total>smallBaseline.Total { t.Error("mixed profile increased small-video linked storage") }
 			t.Logf("B2_SMALL_TOTAL_COMPARE case=%s baseline=%d candidate=%d saving_percent=%.3f",tc.name,smallBaseline.Total,smallStorage.Total,100*(1-float64(smallStorage.Total)/float64(smallBaseline.Total)))
 			t.Logf("B2_SMALL case=%s input=%d stored=%d keep=%t geometry=%dx%d frames=%d range=%s playback=PASS duplicate=PASS",
 				tc.name,len(before),len(stored),tc.keep,v.Width,v.Height,len(actual),v.Range)

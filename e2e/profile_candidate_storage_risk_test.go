@@ -18,17 +18,22 @@ import (
 // whereas a smaller HEVC candidate can cause an additional H.264 derivative.
 // Keep the original public fixture read-only and use only disposable users.
 func TestCandidateVideoTotalStorageRisk(t *testing.T) {
-	candidateVideoStorageComparison(t, false)
+	candidateVideoStorageComparison(t, false, false)
 }
 
 // Separate research-only alternative for AVC inputs. Keeping the original
 // codec avoids introducing a playback copy under the tested server policy.
 // This is not a generally safe profile or a new default.
 func TestCandidateVideoAVCStorageGuard(t *testing.T) {
-	candidateVideoStorageComparison(t, true)
+	candidateVideoStorageComparison(t, true, false)
 }
 
-func candidateVideoStorageComparison(t *testing.T, preserveAVC bool) {
+// Check the actual combined task file on the same risky inputs.
+func TestCandidateVideoSoftwareAVC(t *testing.T) {
+	candidateVideoStorageComparison(t, true, true)
+}
+
+func candidateVideoStorageComparison(t *testing.T, preserveAVC, routing bool) {
 	t.Helper()
 	dir := os.Getenv("IO_PILOT_FIXTURES")
 	if dir == "" {
@@ -56,7 +61,9 @@ func candidateVideoStorageComparison(t *testing.T, preserveAVC bool) {
 	httpc = &http.Client{Timeout: 8 * time.Minute}
 	defer func() { httpc = saved }()
 	tasks := candidatePilotTasks
-	if preserveAVC {
+	if routing {
+		tasks=softwareVideoTasks(t)
+	} else if preserveAVC {
 		old := "-c:v libx265 -preset fast -crf 23 -x265-params pools=2:frame-threads=2:log-level=error"
 		if strings.Count(tasks, old) != 1 {
 			t.Fatal("expected exact single encoder substitution")
