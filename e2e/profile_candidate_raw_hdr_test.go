@@ -17,11 +17,18 @@ import (
 // The native baseline tests actual preview availability on this Immich
 // version, not RAW editing or HDR display fidelity on a specific device.
 func TestCandidateRawHDRStills(t *testing.T) {
+	candidateRawHDRStills(t, candidatePilotProxy(t, candidatePilotTasks))
+}
+
+func TestCandidateSoftwareProtectedRawHDR(t *testing.T) {
+	candidateRawHDRStills(t, candidateCombinedProxy(t, candidateSoftwareProtectedProfile))
+}
+
+func candidateRawHDRStills(t *testing.T, proxy string) {
 	dir := os.Getenv("IO_PILOT_FIXTURES")
 	if dir == "" {
 		t.Fatal("verified RAW/HDR fixture directory required")
 	}
-	proxy := candidatePilotProxy(t, candidatePilotTasks)
 	gainmap := filepath.Join(dir, "gainmap.jpg")
 	if !motionphoto.HasGainMap(gainmap) {
 		t.Fatal("synthetic gain-map control not detected")

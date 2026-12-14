@@ -111,13 +111,19 @@ func TestCandidateAppleLivePair(t *testing.T) {
 const candidateSoftwarePairedProfile = "/research/docs/research/profile-software-media-paired.yaml"
 
 func candidatePairedProxy(t *testing.T) string {
+	return candidateCombinedProxy(t, candidateSoftwarePairedProfile)
+}
+
+const candidateSoftwareProtectedProfile = "/research/docs/research/profile-software-media-protected.yaml"
+
+func candidateCombinedProxy(t *testing.T, tasksFile string) string {
 	t.Helper()
 	root, err := filepath.Abs("..")
 	if err != nil {
 		t.Fatal(err)
 	}
 	_, proxy := startOptimizer(t, map[string]string{
-		"IO_MODE": "proxy", "IO_TASKS_FILE": candidateSoftwarePairedProfile,
+		"IO_MODE": "proxy", "IO_TASKS_FILE": tasksFile,
 		"IO_PROXY_CONVERT_DOWNLOADS": "false",
 	}, true, sharedDir(t)+":/undone", root+":/research:ro", "--cpus=4", "--memory=8g")
 	return proxy
@@ -304,6 +310,15 @@ func TestCandidateSoftwareMotionLibrary(t *testing.T) {
 // A separate A/V-only control isolates the container-tag protection from
 // the existing extra-track and HDR checks. It is not a real Live Photo.
 func TestCandidateSoftwareAppleVideoTag(t *testing.T) {
+	candidateAppleVideoTag(t, candidateSoftwarePairedProfile)
+}
+
+// The new projection check must not disable ordinary SDR or Apple tag protection.
+func TestCandidateSoftwareProtectedVideoTag(t *testing.T) {
+	candidateAppleVideoTag(t, candidateSoftwareProtectedProfile)
+}
+
+func candidateAppleVideoTag(t *testing.T, tasksFile string) {
 	work := sharedDir(t)
 	run := func(tool string, args ...string) string {
 		t.Helper()
@@ -340,7 +355,7 @@ func TestCandidateSoftwareAppleVideoTag(t *testing.T) {
 			}
 		}
 	}
-	proxy := candidatePairedProxy(t)
+	proxy := candidateCombinedProxy(t, tasksFile)
 	for _, name := range []string{"ordinary.mov", "tagged.mov"} {
 		t.Run(name, func(t *testing.T) {
 			path := filepath.Join(work, name)

@@ -9,11 +9,38 @@ import (
 	"mime/multipart"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 )
 
 func TestCandidateSphericalVideo(t *testing.T) {
+	candidateSphericalVideo(t, candidatePilotProxy(t, candidatePilotTasks))
+}
+
+func TestCandidateSoftwareProtectedSphere(t *testing.T) {
+	// Test the precise new guard independently of SDR eligibility.
+	root, err := filepath.Abs("..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := os.Getenv("IO_PILOT_FIXTURES")
+	if dir == "" {
+		t.Fatal("verified fixture directory required")
+	}
+	out, err := exec.Command("docker", "run", "--rm", "--network", "none",
+		"-v", root+":/research:ro", "-v", dir+":/fixtures:ro",
+		"--entrypoint", "sh", image,
+		"/research/scripts/profile-video-projection-safe.sh", "/fixtures/sphere.mp4").CombinedOutput()
+	if e, ok := err.(*exec.ExitError); !ok || e.ExitCode() != 10 ||
+		!bytes.Contains(out, []byte("VIDEO_PROJECTION_KEEP detected")) {
+		t.Fatalf("known sphere must trigger explicit projection guard: %v %s", err, out)
+	}
+	t.Log("SPHERE_GUARD detected=PASS")
+	candidateSphericalVideo(t, candidateCombinedProxy(t, candidateSoftwareProtectedProfile))
+}
+
+func candidateSphericalVideo(t *testing.T, proxy string) {
 	dir := os.Getenv("IO_PILOT_FIXTURES")
 	if dir == "" {
 		t.Fatal("verified fixture directory required")
@@ -30,7 +57,6 @@ func TestCandidateSphericalVideo(t *testing.T) {
 		!bytes.Contains(source, []byte("equirectangular")) {
 		t.Fatal("expected spherical V1 metadata missing")
 	}
-	proxy := candidatePilotProxy(t, candidatePilotTasks)
 	direct, candidate := newUser(t), newUser(t)
 	upload := func(u *user, base string) asset {
 		t.Helper()

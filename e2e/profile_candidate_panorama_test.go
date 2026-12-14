@@ -17,11 +17,18 @@ import (
 // The web panorama viewer can load the original at higher zoom. Until
 // format/geometry/viewer compatibility is proven, retain spherical JPEGs.
 func TestCandidatePanoramaStills(t *testing.T) {
+	candidatePanoramaStills(t, candidatePilotProxy(t, candidatePilotTasks))
+}
+
+func TestCandidateSoftwareProtectedPanorama(t *testing.T) {
+	candidatePanoramaStills(t, candidateCombinedProxy(t, candidateSoftwareProtectedProfile))
+}
+
+func candidatePanoramaStills(t *testing.T, proxy string) {
 	dir := os.Getenv("IO_PILOT_FIXTURES")
 	if dir == "" {
 		t.Fatal("verified panorama fixture directory required")
 	}
-	proxy := candidatePilotProxy(t, candidatePilotTasks)
 	gpano := func(path string) map[string]any {
 		t.Helper()
 		out, err := exec.Command("docker", "run", "--rm", "--network", "none",
