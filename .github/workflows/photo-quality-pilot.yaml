@@ -1,4 +1,4 @@
-name: Q80 photo linked storage characterization
+name: Combined software normal-media timeline
 
 on:
   push:
@@ -13,7 +13,7 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  photo-storage:
+  mixed-profile:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -32,5 +32,15 @@ jobs:
         run: |
           sh -n scripts/profile-q80-resize.sh
           bash -n scripts/profile-q80-real-photo-test.sh
-      - name: Measure photo original and linked file storage
-        run: scripts/e2e-test.sh immich-optimizer:photo-pilot -v -run '^TestCandidateQ80ResizeStorage$'
+      - name: Fetch and verify pinned public media
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/real-fixtures"
+          base=https://raw.githubusercontent.com/immich-app/test-assets/2228520c31c6cbc8df69698e129e308b9fc59c96
+          curl --fail --location --retry 2 --max-time 180 "$base/videos/waterfall.mp4" -o "$RUNNER_TEMP/real-fixtures/waterfall.mp4"
+          test "$(git hash-object "$RUNNER_TEMP/real-fixtures/waterfall.mp4")" = f85f8b0741f7f778a3f082f6ef22113a5a309196
+          curl --fail --location --retry 2 --max-time 180 "$base/albums/text/book-beside-flowers.jpg" -o "$RUNNER_TEMP/real-fixtures/book.jpg"
+          test "$(git hash-object "$RUNNER_TEMP/real-fixtures/book.jpg")" = c5ec7f83cd095a9fcef2b0747752f2f109110d7a
+      - name: Verify one mixed timeline and sync aliases
+        run: |
+          IO_PILOT_FIXTURES="$RUNNER_TEMP/real-fixtures" scripts/e2e-test.sh immich-optimizer:photo-pilot -v -run '^TestCandidateSoftwareMixedTimeline$'
