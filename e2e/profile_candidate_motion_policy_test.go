@@ -4,6 +4,7 @@ package e2e
 
 import (
 	"bytes"
+	"fmt"
 	"net/http"
 	"os"
 	"os/exec"
@@ -318,13 +319,26 @@ func TestCandidateSoftwareAppleVideoTag(t *testing.T) {
 		"-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000", "-t", "3",
 		"-c:v", "libx264", "-preset", "fast", "-crf", "10", "-threads", "2",
 		"-pix_fmt", "yuv420p", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709",
-		"-c:a", "aac", "-b:a", "128k", "/work/ordinary.mov")
+		// MOV must expose all three BT.709 values to the same ffprobe gate.
+		// Explicit AVC VUI plus colr avoids incomplete container color tags.
+		"-color_range", "tv", "-x264-params", "colorprim=bt709:transfer=bt709:colormatrix=bt709",
+		"-movflags", "+write_colr", "-c:a", "aac", "-b:a", "128k", "/work/ordinary.mov")
 	run("ffmpeg", "-v", "error", "-nostdin", "-i", "/work/ordinary.mov", "-map", "0", "-c", "copy",
-		"-movflags", "+use_metadata_tags", "-metadata", "com.apple.quicktime.content.identifier=synthetic-pair-control",
+		"-movflags", "+use_metadata_tags+write_colr", "-metadata", "com.apple.quicktime.content.identifier=synthetic-pair-control",
 		"/work/tagged.mov")
 	if !strings.Contains(run("ffprobe", "-v", "error", "-show_format", "-of", "json", "/work/tagged.mov"),
 		"synthetic-pair-control") {
 		t.Fatal("missing protected input tag")
+	}
+	// Both inputs must pass the original SDR predicate; otherwise the
+	// tagged case could appear protected simply due to unrelated metadata.
+	for _, name := range []string{"ordinary.mov", "tagged.mov"} {
+		info := run("ffprobe", "-v", "error", "-show_streams", "-of", "json", "/work/"+name)
+		for _, field := range []string{"color_space", "color_primaries", "color_transfer"} {
+			if !strings.Contains(info, fmt.Sprintf("\"%s\": \"bt709\"", field)) {
+				t.Fatalf("fixture %s does not expose %s=bt709", name, field)
+			}
+		}
 	}
 	proxy := candidatePairedProxy(t)
 	for _, name := range []string{"ordinary.mov", "tagged.mov"} {
