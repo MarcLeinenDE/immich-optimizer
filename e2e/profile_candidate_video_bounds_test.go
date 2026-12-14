@@ -68,11 +68,12 @@ func TestCandidateVideoBounds(t *testing.T) {
 		Transfer string `json:"color_transfer"`
 		Primaries string `json:"color_primaries"`
 		Space string `json:"color_space"`
+		Range string `json:"color_range"`
 	}
 	probe := func(name string) stream {
 		t.Helper()
 		out := run("ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
-			"stream=width,height,codec_name,pix_fmt,color_transfer,color_primaries,color_space", "-of", "json", "/work/"+name)
+			"stream=width,height,codec_name,pix_fmt,color_transfer,color_primaries,color_space,color_range", "-of", "json", "/work/"+name)
 		var v struct { Streams []stream `json:"streams"` }
 		if err := json.Unmarshal(out, &v); err != nil || len(v.Streams)!=1 {
 			t.Fatalf("video probe: %v %s", err, out)
@@ -111,8 +112,18 @@ func TestCandidateVideoBounds(t *testing.T) {
 	refPTS := pts("control.mp4")
 	sourceProbe := candidatePlaybackProbe(t, control)
 	source := probe("control.mp4")
-	if source.Transfer!="bt709" || source.Primaries!="bt709" || source.Space!="bt709" {
-		t.Fatal("control not the expected SDR source")
+	// ffprobe can describe full-range 8-bit 4:2:0 as yuvj420p even
+	// when FFmpeg was explicitly asked for yuv420p. Check the range
+	// separately and require it to match the actual source.
+	isSDR420 := func(v stream) bool {
+		return (v.Pix == "yuv420p" || v.Pix == "yuvj420p") &&
+			(v.Range == "pc" || v.Range == "tv") &&
+			(v.Pix != "yuvj420p" || v.Range == "pc") &&
+			v.Transfer == "bt709" && v.Primaries == "bt709" && v.Space == "bt709"
+	}
+	t.Logf("B2_SOURCE bytes=%d video=%+v", len(original), source)
+	if !isSDR420(source) {
+		t.Fatalf("control not the expected explicitly ranged SDR source: %+v", source)
 	}
 	duration, err := strconv.ParseFloat(sourceProbe.Format.Duration,64)
 	if err!=nil || math.IsNaN(duration) || math.IsInf(duration,0) || duration<=0 { t.Fatal("invalid source duration") }
@@ -141,10 +152,11 @@ func TestCandidateVideoBounds(t *testing.T) {
 			if err:=os.WriteFile(local,stored,0o644);err!=nil { t.Fatal(err) }
 			if a.Checksum!=sha1Base64(t,local)||m["latest.sha1"]!=fileSHA1(t,local) { t.Fatal("stored checksum mismatch") }
 			v:=probe(name)
-			if v.Width!=tc.w||v.Height!=tc.h||v.Codec!="hevc"||v.Pix!="yuv420p"||
-				v.Transfer!="bt709"||v.Primaries!="bt709"||v.Space!="bt709" {
-				t.Fatalf("stored geometry/codec/color: %+v",v)
+				if v.Width != tc.w || v.Height != tc.h || v.Codec != "hevc" ||
+				!isSDR420(v) || v.Range != source.Range {
+				t.Fatalf("stored geometry/codec/color or range mismatch: source=%+v stored=%+v", source, v)
 			}
+			t.Logf("B2_STORED bound=%d bytes=%d->%d video=%+v checksum=PASS", tc.bound, len(original), len(stored), v)
 			actual:=pts(name)
 			if len(actual)!=len(refPTS) { t.Fatalf("frames %d vs %d",len(actual),len(refPTS)) }
 			for i,p:=range actual { if math.Abs((p-actual[0])-(refPTS[i]-refPTS[0]))>0.005 { t.Fatalf("PTS drift at frame %d",i) } }
