@@ -134,6 +134,8 @@ func TestCandidateVideoBounds(t *testing.T) {
 	direct.waitReady(t,directID)
 	if !bytes.Equal(retirementOriginal(t,direct,immichURL,directID),original) { t.Fatal("baseline differs") }
 	want:=direct.videoFacts(t,directID)
+	baselineStorage := candidateAssetStorage(t,direct,directID,"direct-4k",original)
+	storageTotals:=map[int]candidateStorage{}
 	sizes:=map[int]int{}
 	for _, tc:=range []struct{ bound,w,h int; endpoint string }{{1080,1080,1920,p1080},{1440,1440,2560,p1440}} {
 		t.Run(fmt.Sprint(tc.bound),func(t *testing.T){
@@ -171,12 +173,18 @@ func TestCandidateVideoBounds(t *testing.T) {
 			candidatePlayback(t,u,id,fmt.Sprint(tc.bound),stored,sourceProbe)
 			status, body=u.upload(t,tc.endpoint,control,"control.mp4",nil)
 			if status!=http.StatusOK||body["id"]!=id||len(u.live(t))!=1 { t.Fatal("repeat upload not deduplicated") }
+			storageTotals[tc.bound]=candidateAssetStorage(t,u,id,fmt.Sprint(tc.bound),stored)
 			sizes[tc.bound]=len(stored)
 			t.Logf("B2_BOUND bound=%d bytes=%d->%d gbh=%.6f frames=%d pts=PASS playback=PASS duplicate=PASS",
 				tc.bound,len(original),len(stored),float64(len(stored))/1e9*3600/duration,len(actual))
 		})
 	}
 	if sizes[1080]>0 && sizes[1440]>0 { t.Logf("B2_COMPARE extra_1440_percent=%.3f",100*(float64(sizes[1440])/float64(sizes[1080])-1)) }
+	for _, bound:=range []int{1080,1440} {
+		if s,ok:=storageTotals[bound];ok {
+			t.Logf("B2_TOTAL_COMPARE bound=%d baseline=%d candidate=%d saving_percent=%.3f",bound,baselineStorage.Total,s.Total,100*(1-float64(s.Total)/float64(baselineStorage.Total)))
+		}
+	}
 	for _, name:=range []string{"waterfall.mp4","train.mov"} {
 		t.Run("protected-"+name,func(t *testing.T){
 			path:=filepath.Join(dir,name)
@@ -221,6 +229,12 @@ func TestCandidateVideoBounds(t *testing.T) {
 			}
 			inputPTS := pts(tc.name)
 			inputProbe := candidatePlaybackProbe(t, path)
+			directSmall := newUser(t)
+			ds,db := directSmall.upload(t,immichURL,path,tc.name,nil)
+			if ds!=http.StatusCreated || db["id"]=="" { t.Fatalf("small baseline upload: %d",ds) }
+			directSmall.waitReady(t,db["id"])
+			if !bytes.Equal(retirementOriginal(t,directSmall,immichURL,db["id"]),before) { t.Fatal("small direct original mismatch") }
+			smallBaseline := candidateAssetStorage(t,directSmall,db["id"],"direct-"+tc.name,before)
 			// Independently encode the efficient source with the exact same
 			// 1440p task parameters to demonstrate the size rejection,
 			// rather than mistaking a metadata bypass for a no-gain pass.
@@ -270,6 +284,8 @@ func TestCandidateVideoBounds(t *testing.T) {
 			status,body = u.upload(t,p1440,path,tc.name,nil)
 			if status != http.StatusOK || body["id"] != id || len(u.live(t)) != 1 { t.Fatal("small video duplicate mismatch") }
 			if !bytes.Equal(read(path),before) { t.Fatal("generated source changed") }
+			smallStorage := candidateAssetStorage(t,u,id,tc.name,stored)
+			t.Logf("B2_SMALL_TOTAL_COMPARE case=%s baseline=%d candidate=%d saving_percent=%.3f",tc.name,smallBaseline.Total,smallStorage.Total,100*(1-float64(smallStorage.Total)/float64(smallBaseline.Total)))
 			t.Logf("B2_SMALL case=%s input=%d stored=%d keep=%t geometry=%dx%d frames=%d range=%s playback=PASS duplicate=PASS",
 				tc.name,len(before),len(stored),tc.keep,v.Width,v.Height,len(actual),v.Range)
 		})
