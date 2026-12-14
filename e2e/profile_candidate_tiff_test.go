@@ -26,6 +26,15 @@ const candidateTIFFTasks = `tasks:
 // only the intermediate conversion. Existing repo pages.tif is independent
 // of the generated positive and negative controls.
 func TestCandidateTIFFServer(t *testing.T) {
+	candidateTIFFServer(t, false)
+}
+
+// Exercise the exact combined profile, not a TIFF-only task list.
+func TestCandidateSoftwareTIFFServer(t *testing.T) {
+	candidateTIFFServer(t, true)
+}
+
+func candidateTIFFServer(t *testing.T, combined bool) {
 	work := sharedDir(t)
 	run := func(dir string, args ...string) {
 		t.Helper()
@@ -38,7 +47,19 @@ func TestCandidateTIFFServer(t *testing.T) {
 		t.Logf("%s", out)
 	}
 	run(work, "fixtures", "/work")
-	proxy := candidatePilotProxy(t, candidateTIFFTasks)
+	var proxy string
+	if combined {
+		root, err := filepath.Abs("..")
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, proxy = startOptimizer(t, map[string]string{
+			"IO_MODE": "proxy", "IO_TASKS_FILE": "/research/docs/research/profile-software-media-tiff.yaml",
+			"IO_PROXY_CONVERT_DOWNLOADS": "false",
+		}, true, sharedDir(t)+":/undone", root+":/research:ro", "--cpus=4", "--memory=8g")
+	} else {
+		proxy = candidatePilotProxy(t, candidateTIFFTasks)
+	}
 	for _, tc := range []struct {
 		name, path string
 		wantChange int // 1 required, 0 forbidden, -1 either safe outcome
@@ -107,6 +128,16 @@ func TestCandidateTIFFServer(t *testing.T) {
 					t.Fatal(err)
 				}
 				candidateDecode(t, path, false)
+			}
+			if combined {
+				// Count linked previews as well as TIFF originals; a smaller
+				// original alone does not establish storage savings.
+				baseline := candidatePhotoStorage(t, direct, a.ID, "tiff-direct-"+tc.name, source)
+				actual := candidatePhotoStorage(t, candidate, b.ID, "tiff-proxy-"+tc.name, stored)
+				if actual.Total > baseline.Total {
+					t.Errorf("TIFF linked storage increased: %s %d -> %d", tc.name, baseline.Total, actual.Total)
+				}
+				t.Logf("TIFF_TOTAL case=%s baseline=%d candidate=%d", tc.name, baseline.Total, actual.Total)
 			}
 			status, body := candidate.upload(t, proxy, tc.path, filepath.Base(tc.path), nil)
 			if status != http.StatusOK || body["status"] != "duplicate" || body["id"] != b.ID {

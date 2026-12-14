@@ -17,6 +17,15 @@ import (
 // The separate codec/metadata acceptance suites remain intact. This is not
 // a native app test or a complete special-media policy.
 func TestCandidateSoftwareMixedTimeline(t *testing.T) {
+	candidateSoftwareMixedTimeline(t, "/research/docs/research/profile-software-normal-media.yaml")
+}
+
+// The same normal-media controls must pass with the TIFF route present.
+func TestCandidateSoftwareTIFFMixedTimeline(t *testing.T) {
+	candidateSoftwareMixedTimeline(t, "/research/docs/research/profile-software-media-tiff.yaml")
+}
+
+func candidateSoftwareMixedTimeline(t *testing.T, tasksFile string) {
 	dir := os.Getenv("IO_PILOT_FIXTURES")
 	if dir == "" {
 		t.Fatal("set IO_PILOT_FIXTURES to verified public media")
@@ -52,7 +61,7 @@ func TestCandidateSoftwareMixedTimeline(t *testing.T) {
 	httpc = &http.Client{Timeout: 8 * time.Minute}
 	defer func() { httpc = saved }()
 	_, proxy := startOptimizer(t, map[string]string{
-		"IO_MODE": "proxy", "IO_TASKS_FILE": "/research/docs/research/profile-software-normal-media.yaml",
+		"IO_MODE": "proxy", "IO_TASKS_FILE": tasksFile,
 		"IO_PROXY_CONVERT_DOWNLOADS": "false",
 	}, true, sharedDir(t)+":/undone", root+":/research:ro", "--cpus=4", "--memory=8g")
 	direct, u := newUser(t), newUser(t)
