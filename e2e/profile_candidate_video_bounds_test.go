@@ -29,9 +29,12 @@ func TestCandidateVideoBounds(t *testing.T) {
 		t.Helper()
 		cmd := []string{"run", "--rm", "--network", "none", "--cpus=4", "--memory=8g",
 			"-v", dir+":/fixtures:ro", "-v", work+":/work", "--entrypoint", tool, image}
-		out, err := exec.Command("docker", append(cmd, args...)...).CombinedOutput()
+		var stderr bytes.Buffer
+		command := exec.Command("docker", append(cmd, args...)...)
+		command.Stderr = &stderr
+		out, err := command.Output()
 		if err != nil {
-			t.Fatalf("%s: %v: %s", tool, err, out)
+			t.Fatalf("%s: %v: %s", tool, err, stderr.String())
 		}
 		return out
 	}
@@ -78,17 +81,30 @@ func TestCandidateVideoBounds(t *testing.T) {
 	}
 	pts := func(name string) []float64 {
 		t.Helper()
+		// CSV may contain multiline side-data dumps in addition to the
+		// requested timestamp. JSON separates frame fields from side data.
 		out := run("ffprobe", "-v", "error", "-select_streams", "v:0", "-show_frames", "-show_entries",
-			"frame=best_effort_timestamp_time", "-of", "csv=p=0", "/work/"+name)
-		var result []float64
-		for _, line := range strings.Split(string(out), "\n") {
-			first := strings.TrimSpace(strings.SplitN(line,",",2)[0])
-			if first == "" { continue }
-			x, err := strconv.ParseFloat(first,64)
-			if err != nil || math.IsNaN(x) || math.IsInf(x,0) { t.Fatalf("invalid PTS: %q", first) }
-			result=append(result,x)
+			"frame=best_effort_timestamp_time", "-of", "json", "/work/"+name)
+		var v struct {
+			Frames []struct {
+				PTS string `json:"best_effort_timestamp_time"`
+			} `json:"frames"`
 		}
-		if len(result)==0 { t.Fatal("no frame timestamps") }
+		if err := json.Unmarshal(out, &v); err != nil {
+			t.Fatalf("frame JSON: %v", err)
+		}
+		if len(v.Frames) == 0 {
+			t.Fatal("no frame timestamps")
+		}
+		result := make([]float64, 0, len(v.Frames))
+		for i, frame := range v.Frames {
+			x, err := strconv.ParseFloat(frame.PTS, 64)
+			if err != nil || math.IsNaN(x) || math.IsInf(x, 0) {
+				t.Fatalf("invalid or missing PTS at frame %d: %q", i, frame.PTS)
+			}
+			result = append(result, x)
+		}
+		t.Logf("B2_FRAME_PROBE file=%s frames=%d", name, len(result))
 		return result
 	}
 	original := read(control)
@@ -99,7 +115,7 @@ func TestCandidateVideoBounds(t *testing.T) {
 		t.Fatal("control not the expected SDR source")
 	}
 	duration, err := strconv.ParseFloat(sourceProbe.Format.Duration,64)
-	if err!=nil || duration<=0 { t.Fatal("invalid source duration") }
+	if err!=nil || math.IsNaN(duration) || math.IsInf(duration,0) || duration<=0 { t.Fatal("invalid source duration") }
 	direct := newUser(t)
 	status, body := direct.upload(t, immichURL, control, "control.mp4", nil)
 	if status!=http.StatusCreated || body["id"]=="" { t.Fatalf("baseline upload: %d %v",status,body) }
