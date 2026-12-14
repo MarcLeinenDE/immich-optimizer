@@ -20,6 +20,17 @@ import (
 // Bounded real-server check of the separately accepted encoder-level pilot.
 // No bundled tasks, production library, or native mobile app are involved.
 func TestCandidateQ80ResizeServer(t *testing.T) {
+	candidateQ80ResizeServer(t, false)
+}
+
+// Measure the existing photo candidate's actual persisted file totals
+// without changing encoder, eligibility or the original Sync/ACK gates.
+func TestCandidateQ80ResizeStorage(t *testing.T) {
+	candidateQ80ResizeServer(t, true)
+}
+
+func candidateQ80ResizeServer(t *testing.T, storage bool) {
+	t.Helper()
 	root, err := filepath.Abs("..")
 	if err != nil {
 		t.Fatal(err)
@@ -380,6 +391,19 @@ func TestCandidateQ80ResizeServer(t *testing.T) {
 			after, err := os.ReadFile(path)
 			if err != nil || !bytes.Equal(source, after) {
 				t.Fatal("source changed")
+			}
+			if storage {
+				baseline:=candidatePhotoStorage(t,direct,a.ID,"direct-"+tc.name,source)
+				actual:=candidatePhotoStorage(t,u,b.ID,"proxy-"+tc.name,stored)
+				// Characterize, rather than hide a potential storage regression
+				// behind a successful encoder test. Keep cases are reported too.
+				growth:=actual.Total>baseline.Total
+				t.Logf("B1_TOTAL_COMPARE case=%s optimized=%t baseline=%d candidate=%d delta=%d saving_percent=%.3f growth=%t",
+					tc.name,tc.optimized,baseline.Total,actual.Total,actual.Total-baseline.Total,
+					100*(1-float64(actual.Total)/float64(baseline.Total)),growth)
+				if tc.optimized && growth {
+					t.Logf("B1_TOTAL_STORAGE_GAP case=%s",tc.name)
+				}
 			}
 			t.Logf("Q80_SERVER case=%s input=%d stored=%d optimized=%t metadata_dimensions=%s x %s preview=PASS sync_ack=PASS duplicate=PASS", tc.name, len(source), len(stored), tc.optimized, ptr(got.Exif.Width), ptr(got.Exif.Height))
 		})

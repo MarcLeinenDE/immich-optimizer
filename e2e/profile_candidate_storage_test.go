@@ -25,6 +25,18 @@ type candidateStorage struct {
 
 func candidateAssetStorage(t *testing.T, u *user, id, label string, original []byte, expectDirectPlayback bool) candidateStorage {
 	t.Helper()
+	return candidateLinkedStorage(t, u, id, label, original, false, expectDirectPlayback)
+}
+
+func candidatePhotoStorage(t *testing.T, u *user, id, label string, original []byte) candidateStorage {
+	t.Helper()
+	return candidateLinkedStorage(t, u, id, label, original, true, false)
+}
+
+// Photo inventories use the same read-only, owner-scoped physical-file
+// accounting, but never invoke a video playback endpoint.
+func candidateLinkedStorage(t *testing.T, u *user, id, label string, original []byte, photo, expectDirectPlayback bool) candidateStorage {
+	t.Helper()
 	uuid := regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
 	if !uuid.MatchString(id) || !uuid.MatchString(u.id) {
 		t.Fatal("invalid isolated asset/user UUID")
@@ -82,7 +94,7 @@ func candidateAssetStorage(t *testing.T, u *user, id, label string, original []b
 		have:=map[string]bool{}
 		for _, f:=range rows { have[f.Kind]=true }
 		ready:=have["original"] && have["thumbnail"] && have["preview"] &&
-			(have["encoded_video"] != expectDirectPlayback)
+			(have["encoded_video"] == (!photo && !expectDirectPlayback))
 		serialized,err:=json.Marshal(rows)
 		if err!=nil { t.Fatal(err) }
 		if ready {
@@ -90,20 +102,31 @@ func candidateAssetStorage(t *testing.T, u *user, id, label string, original []b
 		} else { stable=0 }
 		last=string(serialized)
 		if stable>=3 { break }
-		if time.Now().After(deadline) { t.Fatalf("incomplete persisted video inventory for %s: %v",label,have) }
+		if time.Now().After(deadline) { t.Fatalf("incomplete persisted asset inventory for %s: %v",label,have) }
 		time.Sleep(time.Second)
 	}
-	status, h, playback := candidateMediaGet(t,u,id+"/video/playback","")
-	if status!=http.StatusOK || len(playback)==0 || !strings.HasPrefix(h.Get("Content-Type"),"video/") {
-		t.Fatalf("storage playback unavailable: HTTP %d",status)
-	}
-	if expectDirectPlayback && !bytes.Equal(playback,original) {
-		t.Fatal("expected original bytes for direct AVC playback")
+	var playback []byte
+	if photo {
+		// The existing photo E2E independently decodes the actual preview.
+		// Here count all linked files, and verify an available HTTP preview.
+		status,h,preview:=candidateMediaGet(t,u,id+"/thumbnail?size=preview","")
+		if status!=http.StatusOK || len(preview)==0 || !strings.HasPrefix(h.Get("Content-Type"),"image/") {
+			t.Fatalf("storage preview unavailable: HTTP %d",status)
+		}
+	} else {
+		status,h,body:=candidateMediaGet(t,u,id+"/video/playback","")
+		if status!=http.StatusOK || len(body)==0 || !strings.HasPrefix(h.Get("Content-Type"),"video/") {
+			t.Fatalf("storage playback unavailable: HTTP %d",status)
+		}
+		playback=body
+		if expectDirectPlayback && !bytes.Equal(playback,original) {
+			t.Fatal("expected original bytes for direct AVC playback")
+		}
 	}
 	// Recheck after playback so a newly registered derivative cannot be
 	// silently omitted from the measured snapshot.
 	after,err:=json.Marshal(readRows())
-	if err!=nil || string(after)!=last { t.Fatal("persisted inventory changed during playback") }
+	if err!=nil || string(after)!=last { t.Fatal("persisted inventory changed during media read") }
 	var total candidateStorage
 	seen:=map[string]bool{}
 	for _, f:=range rows {
@@ -130,9 +153,14 @@ func candidateAssetStorage(t *testing.T, u *user, id, label string, original []b
 		t.Logf("B2_STORAGE_FILE case=%s kind=%s bytes=%d",label,f.Kind,n)
 	}
 	expectedEncoded:=int64(len(playback))
-	if expectDirectPlayback { expectedEncoded=0 }
+	if photo || expectDirectPlayback { expectedEncoded=0 }
 	if total.Original!=int64(len(original)) || total.Encoded!=expectedEncoded {
 		t.Fatal("missing or duplicate original/encoded file")
+	}
+	if photo {
+		t.Logf("B1_STORAGE case=%s original=%d encoded=%d images=%d other=%d total=%d original_physical_http_hash=PASS",
+			label,total.Original,total.Encoded,total.Images,total.Other,total.Total)
+		return total
 	}
 	t.Logf("B2_STORAGE case=%s original=%d encoded=%d images=%d other=%d total=%d direct_playback=%t physical_http_hash=PASS",
 		label,total.Original,total.Encoded,total.Images,total.Other,total.Total,expectDirectPlayback)
