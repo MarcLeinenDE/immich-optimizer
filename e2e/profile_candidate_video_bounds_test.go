@@ -193,5 +193,86 @@ func TestCandidateVideoBounds(t *testing.T) {
 			t.Logf("B2_PROTECTED case=%s bytes=%d exact_original=PASS",name,len(before))
 		})
 	}
+	// Bounded practical lower-resolution checks. Two generated independent
+	// SDR derivatives of the same legal footage, never rewritten originals.
+	// An efficient HEVC source is a real no-gain hypothesis, not a padded file.
+	for _, tc := range []struct {
+		name, codec, crf string
+		w, h int
+		keep bool
+	}{
+		{"small-avc.mp4", "libx264", "12", 720, 1280, false},
+		{"efficient-hevc.mp4", "libx265", "37", 360, 640, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(work, tc.name)
+			run("ffmpeg", "-v", "error", "-nostdin", "-filter_threads", "2",
+				"-i", "/work/control.mp4", "-t", "3", "-map", "0:v:0", "-map", "0:a?",
+				"-vf", fmt.Sprintf("scale=%d:%d:flags=lanczos:out_range=tv,setsar=1", tc.w, tc.h),
+				"-c:v", tc.codec, "-preset", "fast", "-crf", tc.crf,
+				"-threads", "2", "-pix_fmt", "yuv420p", "-color_range", "tv",
+				"-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709",
+				"-fps_mode", "passthrough", "-enc_time_base", "demux",
+				"-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", "/work/"+tc.name)
+			before := read(path)
+			input := probe(tc.name)
+			if !isSDR420(input) || input.Range != "tv" || input.Width != tc.w || input.Height != tc.h {
+				t.Fatalf("unexpected generated input: %+v", input)
+			}
+			inputPTS := pts(tc.name)
+			inputProbe := candidatePlaybackProbe(t, path)
+			// Independently encode the efficient source with the exact same
+			// 1440p task parameters to demonstrate the size rejection,
+			// rather than mistaking a metadata bypass for a no-gain pass.
+			if tc.keep {
+				run("ffmpeg", "-hide_banner", "-nostdin", "-v", "error", "-filter_threads", "2",
+					"-i", "/work/"+tc.name, "-map", "0:v:0", "-map", "0:a?",
+					"-vf", filter1440+":force_original_aspect_ratio=decrease:force_divisible_by=2:flags=lanczos,setsar=1",
+					"-c:v", "libx265", "-preset", "fast", "-crf", "23",
+					"-x265-params", "pools=2:frame-threads=2:log-level=error",
+					"-pix_fmt", "yuv420p", "-fps_mode", "passthrough", "-enc_time_base", "demux",
+					"-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", "/work/efficient-candidate.mp4")
+				n := len(read(filepath.Join(work, "efficient-candidate.mp4")))
+				if n < len(before) { t.Fatalf("no-gain fixture did not exercise size gate: input=%d candidate=%d", len(before), n) }
+				t.Logf("B2_NO_GAIN_MEASURE input=%d candidate=%d", len(before), n)
+			}
+			u := newUser(t)
+			status, body := u.upload(t, p1440, path, tc.name, nil)
+			if status != http.StatusCreated || body["id"] == "" { t.Fatalf("small upload: %d %v", status, body) }
+			id := body["id"]
+			a := u.waitReady(t, id)
+			stored := retirementOriginal(t, u, immichURL, id)
+			m := u.marker(t, id)
+			if a.IsTrashed || len(u.live(t)) != 1 { t.Fatal("expected one active asset") }
+			if tc.keep {
+				if !bytes.Equal(stored, before) || a.Checksum != sha1Base64(t,path) || m != nil || a.OriginalFileName != tc.name {
+					t.Fatal("efficient source not retained exactly")
+				}
+			} else if len(stored) >= len(before) || m == nil || m["original.sha1"] != fileSHA1(t,path) {
+				t.Fatal("expected smaller candidate with provenance")
+			}
+			name := "stored-"+tc.name
+			local := filepath.Join(work,name)
+			if err := os.WriteFile(local,stored,0o644); err != nil { t.Fatal(err) }
+			if a.Checksum != sha1Base64(t,local) { t.Fatal("stored checksum mismatch") }
+			if !tc.keep && m["latest.sha1"] != fileSHA1(t,local) { t.Fatal("stored provenance mismatch") }
+			v := probe(name)
+			if v.Width != tc.w || v.Height != tc.h || v.Codec != "hevc" || !isSDR420(v) || v.Range != input.Range {
+				t.Fatalf("small video dimensions/color changed: source=%+v stored=%+v",input,v)
+			}
+			actual := pts(name)
+			if len(actual) != len(inputPTS) { t.Fatal("small video frame count changed") }
+			for i,p := range actual {
+				if math.Abs((p-actual[0])-(inputPTS[i]-inputPTS[0])) > 0.005 { t.Fatalf("small video PTS drift frame %d",i) }
+			}
+			candidateDecode(t,local,true)
+			candidatePlayback(t,u,id,tc.name,stored,inputProbe)
+			status,body = u.upload(t,p1440,path,tc.name,nil)
+			if status != http.StatusOK || body["id"] != id || len(u.live(t)) != 1 { t.Fatal("small video duplicate mismatch") }
+			if !bytes.Equal(read(path),before) { t.Fatal("generated source changed") }
+			t.Logf("B2_SMALL case=%s input=%d stored=%d keep=%t geometry=%dx%d frames=%d range=%s playback=PASS duplicate=PASS",
+				tc.name,len(before),len(stored),tc.keep,v.Width,v.Height,len(actual),v.Range)
+		})
+	}
 	if !bytes.Equal(read(control),original) { t.Fatal("control changed") }
 }
