@@ -23,11 +23,19 @@ if [[ "$mode" != cpu ]]; then
   if command -v vainfo >/dev/null; then vainfo --display drm --device "$device" 2>&1 || echo 'B4_VAINFO unavailable'; fi
 fi
 # Narrow B4 fixture: one ordinary square-pixel 8-bit BT.709 video stream,
-# no audio/data/rotation. Use the already derived A/V pilot's video-only copy.
+# no audio/data/rotation, explicit limited range. Use the verified B4 fixture.
 info=$(ffprobe -v error -show_streams -of json "$src")
-jq -e '(.streams|length)==1 and (.streams[0] | .codec_type=="video" and .pix_fmt=="yuv420p" and .color_space=="bt709" and .color_transfer=="bt709" and .color_primaries=="bt709" and .sample_aspect_ratio=="1:1" and ((.side_data_list // [])|length)==0)' <<< "$info" >/dev/null || { echo 'B4_BLOCKED fixture outside SDR video-only scope'; exit 3; }
+jq -e '(.streams|length)==1 and (.streams[0] | .codec_type=="video" and  .pix_fmt=="yuv420p" and .color_range=="tv" and .color_space=="bt709" and .color_transfer=="bt709" and .color_primaries=="bt709" and .sample_aspect_ratio=="1:1" and ((.side_data_list // [])|length)==0)' <<< "$info" >/dev/null || { echo 'B4_BLOCKED fixture outside SDR video-only scope'; exit 3; }
 w=$(jq -r '.streams[0].width' <<< "$info"); h=$(jq -r '.streams[0].height' <<< "$info")
-pts() { ffprobe -v error -select_streams v:0 -show_frames -show_entries frame=best_effort_timestamp_time -of csv=p=0 "$1" | cut -d, -f1 | grep -E '^-?[0-9]+([.][0-9]+)?$'; }
+# Do not silently drop malformed/missing timestamps or parse side-data dumps.
+pts() {
+  ffprobe -v error -select_streams v:0 -show_frames \
+    -show_entries frame=best_effort_timestamp_time -of json "$1" |
+    jq -er '.frames | if length==0 then error("no frames") else
+      .[] | .best_effort_timestamp_time |
+      if type=="string" and test("^-?[0-9]+([.][0-9]+)?$") then . else error("invalid PTS") end
+      end'
+}
 pts "$src" > "$work/source.pts"
 n=$(wc -l < "$work/source.pts"); (( n > 0 ))
 for bound in 1080 1440; do
@@ -43,14 +51,16 @@ for bound in 1080 1440; do
   esac
   out="$work/$mode-$bound.mp4"
   start=$(date +%s%N)
-  if ! timeout 600 ffmpeg -hide_banner -nostdin -loglevel verbose -filter_threads 2 "${init[@]}" -i "$src" -map 0:v:0 -an -vf "$filter" "${enc[@]}" -color_primaries bt709 -color_trc bt709 -colorspace bt709 -fps_mode passthrough -enc_time_base demux "$out" > "$work/encode.log" 2>&1; then
+  if ! timeout 600 ffmpeg -hide_banner -nostdin -loglevel verbose -filter_threads 2 "${init[@]}" -i "$src" -map 0:v:0 -an -vf "$filter" "${enc[@]}" -color_range tv -color_primaries bt709 -color_trc bt709 -colorspace bt709 -fps_mode passthrough -enc_time_base demux "$out" > "$work/encode.log" 2>&1; then
     cat "$work/encode.log"; echo "B4_FAIL mode=$mode bound=$bound (no implicit fallback)"; exit 1
   fi
   end=$(date +%s%N); cat "$work/encode.log"
   meta=$(ffprobe -v error -show_streams -show_format -of json "$out")
-  jq -e '(.streams|length)==1 and (.streams[0]|.codec_name=="hevc" and .pix_fmt=="yuv420p" and .color_space=="bt709" and .color_transfer=="bt709" and .color_primaries=="bt709" and .sample_aspect_ratio=="1:1")' <<< "$meta" >/dev/null
+  jq -e '(.streams|length)==1 and (.streams[0]|.codec_name=="hevc" and  .pix_fmt=="yuv420p" and .color_range=="tv" and .color_space=="bt709" and .color_transfer=="bt709" and .color_primaries=="bt709" and .sample_aspect_ratio=="1:1")' <<< "$meta" >/dev/null
   ow=$(jq -r '.streams[0].width' <<< "$meta"); oh=$(jq -r '.streams[0].height' <<< "$meta")
   (( ow <= w && oh <= h && ow <= maxw && oh <= maxh ))
+  # The pinned 4K portrait benchmark must reach the exact target geometry.
+  if (( w == 2160 && h == 3840 )); then (( ow == bound && oh == long )); fi
   awk -v a="$ow" -v b="$oh" -v w="$w" -v h="$h" 'BEGIN {d=(a/b)/(w/h)-1;if(d<0)d=-d;exit(d>0.005)}'
   pts "$out" > "$work/out.pts"; [[ $(wc -l < "$work/out.pts") == "$n" ]]
   paste "$work/source.pts" "$work/out.pts" | awk 'NR==1{x=$1;y=$2}{d=($1-x)-($2-y);if(d<0)d=-d;if(d>0.005)bad=1}END{exit bad}'
