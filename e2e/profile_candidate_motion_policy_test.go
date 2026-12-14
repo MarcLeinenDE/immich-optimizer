@@ -23,6 +23,27 @@ func TestCandidateAndroidDropMotion(t *testing.T) {
   command: ""
 - name: keep-other-supported-media`, 1)
 	proxy := candidatePilotProxy(t, tasks)
+	candidateAndroidDropMotion(t, proxy, false)
+}
+
+// The stricter combined Q80 gate may retain the split JPEG rather than
+// re-encode it. The original pilot still requires JXL for its JPEG case.
+const candidateSoftwareMotionProfile = "/research/docs/research/profile-software-media-motion.yaml"
+
+func TestCandidateSoftwareMotionImport(t *testing.T) {
+	root, err := filepath.Abs("..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, proxy := startOptimizer(t, map[string]string{
+		"IO_MODE": "proxy", "IO_TASKS_FILE": candidateSoftwareMotionProfile,
+		"IO_PROXY_CONVERT_DOWNLOADS": "false",
+	}, true, sharedDir(t)+":/undone", root+":/research:ro", "--cpus=4", "--memory=8g")
+	candidateAndroidDropMotion(t, proxy, true)
+}
+
+func candidateAndroidDropMotion(t *testing.T, proxy string, combined bool) {
+	t.Helper()
 	for _, name := range []string{"motion.jpg", "motion.heic"} {
 		t.Run(name, func(t *testing.T) {
 			path := filepath.Join(mediaDir, name)
@@ -47,7 +68,8 @@ func TestCandidateAndroidDropMotion(t *testing.T) {
 			if name == "motion.heic" {
 				wantMime = "image/heic"
 			}
-			if a.OriginalMimeType != wantMime || a.IsTrashed {
+			mimeOK := a.OriginalMimeType == wantMime || (combined && name == "motion.jpg" && a.OriginalMimeType == "image/jpeg")
+			if !mimeOK || a.IsTrashed {
 				t.Errorf("unexpected still asset MIME/state: %s", a.OriginalMimeType)
 			}
 			status, h, preview := candidateMediaGet(t, u, a.ID+"/thumbnail?size=preview", "")
@@ -71,7 +93,7 @@ func TestCandidateAndroidDropMotion(t *testing.T) {
 			if err != nil || !bytes.Equal(source, after) {
 				t.Fatal("reference changed")
 			}
-			t.Logf("ANDROID_DROP case=%s input=%d stored=%d", name, len(source), len(stored))
+			t.Logf("ANDROID_DROP case=%s input=%d stored=%d mime=%s", name, len(source), len(stored), a.OriginalMimeType)
 		})
 	}
 }
@@ -159,4 +181,75 @@ func TestCandidateAppleLivePair(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Direct import must retain native extraction. The same combined task file
+// may optimize the still later, but the library transaction must preserve
+// the existing video ID and bytes. Never purge the original in this test.
+func TestCandidateSoftwareMotionLibrary(t *testing.T) {
+	root, err := filepath.Abs("..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	u := newUser(t)
+	path := filepath.Join(mediaDir, "motion.jpg")
+	source, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := u.add(t, "motion.jpg", nil)
+	eventually(t, time.Minute, "native extraction before library conversion", func() bool {
+		a = u.asset(t, a.ID)
+		return a.LivePhotoVideoID != nil && *a.LivePhotoVideoID != ""
+	})
+	videoID := *a.LivePhotoVideoID
+	video := retirementOriginal(t, u, immichURL, videoID)
+	if len(video) == 0 || !bytes.Equal(retirementOriginal(t, u, immichURL, a.ID), source) {
+		t.Fatal("invalid native motion baseline")
+	}
+	code, logs, audit := runLibrary(t, u, sharedDir(t), map[string]string{
+		"IO_TASKS_FILE": candidateSoftwareMotionProfile,
+	}, root+":/research:ro", "--cpus=4", "--memory=8g")
+	if code != 0 {
+		t.Fatalf("library exited %d: %s", code, logs)
+	}
+	id := replacedBy(audit, a.ID)
+	if id == "" || id == a.ID {
+		t.Fatalf("expected still replacement: %v", events(audit, a.ID))
+	}
+	b := u.waitReady(t, id)
+	stored := retirementOriginal(t, u, immichURL, b.ID)
+	m := u.marker(t, b.ID)
+	old := u.asset(t, a.ID)
+	if b.IsTrashed || b.LivePhotoVideoID == nil || *b.LivePhotoVideoID != videoID ||
+		!old.IsTrashed || old.Checksum != a.Checksum || len(stored) >= len(source) ||
+		m == nil || m["original.sha1"] != fileSHA1(t, path) ||
+		m["latest.task.motion_photos"] != "drop_video" || m["library.replaces"] != a.ID {
+		t.Fatal("library motion replacement or provenance mismatch")
+	}
+	v := u.asset(t, videoID)
+	if v.IsTrashed || !bytes.Equal(retirementOriginal(t, u, immichURL, videoID), video) {
+		t.Fatal("existing extracted motion video was changed or removed")
+	}
+	local := filepath.Join(sharedDir(t), "stored"+filepath.Ext(b.OriginalFileName))
+	if err := os.WriteFile(local, stored, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if b.Checksum != sha1Base64(t, local) {
+		t.Fatal("stored still checksum differs")
+	}
+	status, h, preview := candidateMediaGet(t, u, b.ID+"/thumbnail?size=preview", "")
+	if status != http.StatusOK || len(preview) == 0 || !strings.HasPrefix(h.Get("Content-Type"), "image/") {
+		t.Fatal("replacement preview unavailable")
+	}
+	previewPath := filepath.Join(sharedDir(t), "preview.media")
+	if err := os.WriteFile(previewPath, preview, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	candidateDecode(t, previewPath, false)
+	after, err := os.ReadFile(path)
+	if err != nil || !bytes.Equal(source, after) {
+		t.Fatal("reference changed")
+	}
+	t.Logf("ANDROID_LIBRARY input=%d still=%d video=%d link_preserved=true trash_retained=true", len(source), len(stored), len(video))
 }
