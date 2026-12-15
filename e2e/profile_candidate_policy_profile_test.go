@@ -83,6 +83,10 @@ func TestCandidateUserProfilePlaybackGuard(t *testing.T) {
 		if got!=tc.want { t.Fatalf("guard %s/%s exit=%d want=%d: %s",tc.file,tc.policy,got,tc.want,out) }
 		t.Logf("PROFILE_POLICY_GATE media=%s snapshot=%s exit=%d",tc.file,tc.policy,got)
 	}
+	tasksFile := "/research/docs/research/profile-software-media-policy.yaml"
+	if os.Getenv("IO_PILOT_STOCK_V043")=="1" {
+		tasksFile = candidateStorageSafeProfile()
+	}
 	for _, tc := range []struct{ name, file, policy string; optimized, direct bool }{
 		{"accepted-avc","h264.mp4","policy.json",true,true},
 		{"rejected-hevc","hevc.mp4","policy.json",false,false},
@@ -90,7 +94,7 @@ func TestCandidateUserProfilePlaybackGuard(t *testing.T) {
 	} {
 		t.Run(tc.name,func(t *testing.T){
 			_, proxy := startOptimizer(t,map[string]string{
-				"IO_MODE":"proxy","IO_TASKS_FILE":"/research/docs/research/profile-software-media-policy.yaml",
+				"IO_MODE":"proxy","IO_TASKS_FILE":tasksFile,
 				"IO_PROXY_CONVERT_DOWNLOADS":"false","IO_PROFILE_PLAYBACK_POLICY_FILE":"/policy/"+tc.policy,
 			},true,sharedDir(t)+":/undone",root+":/research:ro",work+":/policy:ro","--cpus=4","--memory=8g")
 			path := filepath.Join(work,tc.file)

@@ -1,4 +1,4 @@
-name: Storage-safe mixed profile smoke test
+name: Stock v0.4.3 user profile compatibility
 
 on:
   push:
@@ -26,18 +26,20 @@ jobs:
           cache: false
       - name: Compile E2E tests
         run: go test -tags e2e -c -o "$RUNNER_TEMP/storage-risk.test" ./e2e
-      - name: Build existing optimizer image
-        run: scripts/build-image.sh immich-optimizer:photo-pilot
-      - name: Build disposable TIFF derivative image
+      - name: Checkout exact unchanged v0.4.3 source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 77c9f3be80212e83c85642280084913fd8aa6c64
+          path: stock-v043
+          persist-credentials: false
+      - name: Verify stock source and build stock image
         run: |
-          docker build -t immich-optimizer:tiff-pilot -f - . <<'DOCKERFILE'
-          FROM immich-optimizer:photo-pilot
-          USER root
-          RUN apt-get update && apt-get install -y --no-install-recommends libtiff-tools python3-pil && rm -rf /var/lib/apt/lists/*
-          COPY scripts/profile-tiff-pilot.py /opt/tiff_pilot.py
-          COPY scripts/profile-tiff-recode.py /opt/tiff_recode.py
-          USER appuser
-          DOCKERFILE
+          set -euo pipefail
+          test "$(git -C stock-v043 rev-parse HEAD)" = 77c9f3be80212e83c85642280084913fd8aa6c64
+          test -z "$(git -C stock-v043 status --porcelain --untracked-files=all)"
+          stock-v043/scripts/build-image.sh immich-optimizer:stock-v043
+          test -z "$(git -C stock-v043 status --porcelain --untracked-files=all)"
+          docker image inspect --format '{{.Id}}' immich-optimizer:stock-v043
       - name: Verify unchanged Q80 script syntax
         run: |
           sh -n scripts/profile-q80-resize.sh
@@ -51,7 +53,8 @@ jobs:
           test "$(git hash-object "$RUNNER_TEMP/real-fixtures/waterfall.mp4")" = f85f8b0741f7f778a3f082f6ef22113a5a309196
           curl --fail --location --retry 2 --max-time 180 "$base/albums/text/book-beside-flowers.jpg" -o "$RUNNER_TEMP/real-fixtures/book.jpg"
           test "$(git hash-object "$RUNNER_TEMP/real-fixtures/book.jpg")" = c5ec7f83cd095a9fcef2b0747752f2f109110d7a
-      - name: Check both policy guards in one mixed timeline
+      - name: Verify stock binary with user profile guards and mixed timeline
         run: |
           sh -n scripts/profile-video-playback-safe.sh
-          IO_PILOT_FIXTURES="$RUNNER_TEMP/real-fixtures" scripts/e2e-test.sh immich-optimizer:tiff-pilot -v -run '^TestCandidateStorageSafeMixedTimeline$'
+          bash -n scripts/e2e-test.sh
+          E2E_STOCK_V043_SOURCE_DIR="$PWD/stock-v043" IO_PILOT_FIXTURES="$RUNNER_TEMP/real-fixtures" scripts/e2e-test.sh immich-optimizer:stock-v043 -v -run '^TestCandidate(StorageSafeMixedTimeline|UserProfilePlaybackGuard|PhotoFullsizeProfileGuard)$'

@@ -27,8 +27,17 @@ func TestCandidateSoftwareTIFFMixedTimeline(t *testing.T) {
 }
 
 // Final combined user-profile smoke test, not a native app regression.
+// Select the conservative stock-compatible user profile only for the
+// explicit stock-binary experiment. All normal research tests stay unchanged.
+func candidateStorageSafeProfile() string {
+	if os.Getenv("IO_PILOT_STOCK_V043")=="1" {
+		return "/research/docs/research/profile-software-media-stock-v043.yaml"
+	}
+	return "/research/docs/research/profile-software-media-storage-safe.yaml"
+}
+
 func TestCandidateStorageSafeMixedTimeline(t *testing.T) {
-	candidateSoftwareMixedTimeline(t, "/research/docs/research/profile-software-media-storage-safe.yaml")
+	candidateSoftwareMixedTimeline(t, candidateStorageSafeProfile())
 }
 
 func candidateSoftwareMixedTimeline(t *testing.T, tasksFile string) {
@@ -71,7 +80,7 @@ func candidateSoftwareMixedTimeline(t *testing.T, tasksFile string) {
 		"IO_PROXY_CONVERT_DOWNLOADS": "false",
 	}
 	mounts := []string{sharedDir(t)+":/undone", root+":/research:ro", "--cpus=4", "--memory=8g"}
-	if tasksFile=="/research/docs/research/profile-software-media-storage-safe.yaml" {
+	if tasksFile==candidateStorageSafeProfile() {
 		// Project only the minimal media-policy fields into read-only
 		// user snapshots. No credentials in the optimizer environment.
 		var p candidatePolicyConfig

@@ -1,0 +1,114 @@
+# Research only: stock v0.4.3 normal-media guard compatibility control.
+# TIFF is kept byte-identical; no TIFF helper or motion_photos: skip required.
+# Read-only /research mount; no production or Library-mode authorization.
+# Proxy-only comparison; existing motion-specific tasks otherwise unchanged.
+# Preserve detected Apple identifiers and spherical projection metadata.
+# User profile pilot: require an explicit read-only media-policy snapshot.
+# Only Required video policy is supported here; snapshots must match this server.
+# JPEG-to-JXL requires an explicit fullsize-disabled image policy snapshot.
+# Research only: native client, watcher and full lifecycle remain separate gates.
+motion_photos: keep
+gain_maps: skip
+tasks:
+- name: software-sdr-same-codec
+  extensions: [mp4, mov]
+  command: |
+    set -eu
+    src="{{.src_folder}}/{{.name}}.{{.extension}}"
+    dst="{{.dst_folder}}/{{.name}}"
+    if ! info=$(ffprobe -v error -show_streams -show_format -of json "$src"); then
+      cp "$src" "$dst.{{.extension}}"
+      exit 0
+    fi
+    if printf '%s' "$info" | jq -e '
+         [.streams[] | select(.codec_type == "video")] as $v |
+         ($v|length)==1 and
+         ($v[0].codec_name=="h264" or $v[0].codec_name=="hevc") and
+         ($v[0].color_transfer=="bt709") and
+         ($v[0].color_primaries=="bt709") and
+         ($v[0].color_space=="bt709") and
+         ($v[0].pix_fmt=="yuv420p" or $v[0].pix_fmt=="yuvj420p") and
+         all($v[0].side_data_list[]?; .side_data_type=="Display Matrix") and
+         all(.streams[]; .codec_type=="video" or .codec_type=="audio") and
+         # A/V-only files can still carry an Apple pairing identifier.
+         # Do not route these through a generic encoder until preservation is proven.
+         ([.format.tags // {}, (.streams[] | .tags // {})] | map(keys[]) |
+           all(.[]; (ascii_downcase | test("content[._-]?identifier|still[._-]?image[._-]?time|live[._-]?photo")) | not))
+       ' >/dev/null; then
+      # Spherical V1 metadata may not be represented in ffprobe side data.
+      # Inspect the original container before the otherwise eligible encode.
+      if ! sh /research/scripts/profile-video-projection-safe.sh "$src"; then
+        cp "$src" "$dst.{{.extension}}"
+        exit 0
+      fi
+      # Refuse the candidate before encoding when the source needs playback conversion.
+      if ! sh /research/scripts/profile-video-playback-safe.sh "${IO_PROFILE_PLAYBACK_POLICY_FILE:-}" "$src"; then
+        exit 1
+      fi
+      codec=$(printf '%s' "$info" | jq -er '.streams[] | select(.codec_type=="video") | .codec_name')
+      case "$codec" in
+        h264) set -- -c:v libx264 -preset fast -crf 23 -threads 2 ;;
+        hevc) set -- -c:v libx265 -preset fast -crf 23 -x265-params pools=2:frame-threads=2:log-level=error ;;
+        *) exit 1 ;;
+      esac
+      echo "SOFTWARE_VIDEO_ROUTE codec=$codec"
+      ffmpeg -hide_banner -nostdin -v error -filter_threads 2 -i "$src" \
+        -map 0:v:0 -map '0:a?' \
+        -vf "scale=w='min(iw,if(gte(iw,ih),1920,1080))':h='min(ih,if(gte(iw,ih),1080,1920))':force_original_aspect_ratio=decrease:force_divisible_by=2:flags=lanczos,setsar=1" \
+        "$@" \
+        -pix_fmt yuv420p -fps_mode passthrough -enc_time_base demux \
+        -c:a aac -b:a 128k -movflags +faststart "$dst.mp4"
+      # Independently inspect actual output; the processor cleans a failed
+      # task's output before trying its unchanged fallback.
+      if ! sh /research/scripts/profile-video-playback-safe.sh "${IO_PROFILE_PLAYBACK_POLICY_FILE:-}" "$dst.mp4"; then
+        exit 1
+      fi
+    else
+      rc=$?
+      # jq false (1) is a conservative bypass, not a broken predicate.
+      if [ "$rc" -ne 1 ]; then exit "$rc"; fi
+      cp "$src" "$dst.{{.extension}}"
+    fi
+- name: keep-video-on-task-failure
+  motion_photos: keep
+  gain_maps: keep
+  extensions: [mp4, mov]
+  command: ""
+- name: experimental-q80-resize
+  motion_photos: drop_video
+  extensions: [jpg, jpeg]
+  command: |
+    policy="${IO_PROFILE_IMAGE_POLICY_FILE:-}"
+    # A supported, current snapshot must explicitly disable fullsize.
+    # This avoids introducing a persistent fullsize copy for ordinary JPEG.
+    # Existing motion-specific fallback tasks remain unchanged.
+    if [ -z "$policy" ] || [ ! -f "$policy" ] || [ ! -r "$policy" ] ||
+       ! jq -e -s 'length==1 and (.[0] | type=="object" and
+           (keys==["fullsizeEnabled","schema","serverVersion"]) and
+           .schema==1 and .serverVersion=="3.4.2" and .fullsizeEnabled==false)' "$policy" >/dev/null 2>&1; then
+      echo "IMAGE_POLICY_KEEP fullsize_enabled_or_unknown"
+      exit 1
+    fi
+    sh /research/scripts/profile-q80-resize.sh "{{.src_folder}}/{{.name}}.{{.extension}}" "{{.dst_folder}}/{{.name}}.jxl"
+# If the strict still-image Q80 gate rejects a split JPEG, retain the
+# extracted still without another encode. Gain maps retain precedence.
+- name: split-motion-still
+  motion_photos: drop_video
+  gain_maps: skip
+  extensions: [jpg, jpeg, heic]
+  command: ""
+- name: keep-jpeg
+  motion_photos: keep
+  gain_maps: keep
+  extensions: [jpg, jpeg]
+  command: ""
+- name: keep-tiff
+  motion_photos: keep
+  gain_maps: keep
+  extensions: [tif, tiff]
+  command: ""
+- name: keep-other-supported-media
+  motion_photos: keep
+  gain_maps: keep
+  command: ""
+  extensions: [3fr, ari, arw, cap, cin, cr2, cr3, crw, dcr, dng, erf, fff, iiq, k25, kdc, mrw, nef, nrw, orf, ori, pef, psd, raf, raw, rw2, rwl, sr2, srf, srw, x3f, avif, bmp, gif, jfif, png, webp, heic, heif, hif, insp, jp2, jpe, jxl, mpo, svg, 3gp, 3gpp, avi, flv, insv, m2t, m2ts, m4v, mkv, mpe, mpeg, mpg, mts, mxf, ts, vob, webm, wmv]

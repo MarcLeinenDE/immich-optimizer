@@ -131,7 +131,7 @@ func candidatePhotoFullsizeStorage(t *testing.T, tight bool, guardMode string) {
 		root,err := filepath.Abs("..")
 		if err!=nil { t.Fatal(err) }
 		_,proxy = startOptimizer(t,map[string]string{
-			"IO_MODE":"proxy","IO_TASKS_FILE":"/research/docs/research/profile-software-media-storage-safe.yaml",
+			"IO_MODE":"proxy","IO_TASKS_FILE":candidateStorageSafeProfile(),
 			"IO_PROXY_CONVERT_DOWNLOADS":"false","IO_PROFILE_IMAGE_POLICY_FILE":"/policy/"+snapshot,
 		},true,sharedDir(t)+":/undone",root+":/research:ro",work+":/policy:ro","--cpus=4","--memory=8g")
 	}

@@ -63,7 +63,26 @@ if [ -z "$ARCH" ]; then
   docker pull "$IMAGE" >/dev/null
   ARCH="$(docker image inspect --format '{{.Architecture}}' "$IMAGE")"
 fi
-CGO_ENABLED=0 GOOS=linux GOARCH="$ARCH" go build -ldflags "-X main.version=e2e" -o "$OUT/immich-optimizer" ./cmd/optimizer
+# Explicit test-only stock source override. The normal harness always builds
+# this checkout. Reject an unverified or dirty stock source tree.
+if [ -n "${E2E_STOCK_V043_SOURCE_DIR:-}" ]; then
+  stock_ref=77c9f3be80212e83c85642280084913fd8aa6c64
+  stock_dir="$(cd "$E2E_STOCK_V043_SOURCE_DIR" && pwd -P)"
+  test "$(git -C "$stock_dir" rev-parse HEAD)" = "$stock_ref"
+  test -z "$(git -C "$stock_dir" status --porcelain --untracked-files=all)"
+  (
+    cd "$stock_dir"
+    CGO_ENABLED=0 GOOS=linux GOARCH="$ARCH" go build -buildvcs=true -ldflags "-X main.version=0.4.3" -o "$OUT/immich-optimizer" ./cmd/optimizer
+  )
+  build_info="$(go version -m "$OUT/immich-optimizer")"
+  printf '%s\n' "$build_info" | grep -F "vcs.revision=$stock_ref"
+  printf '%s\n' "$build_info" | grep -F "vcs.modified=false"
+  test -z "$(git -C "$stock_dir" status --porcelain --untracked-files=all)"
+  echo "STOCK_V043_BINARY sha256=$(sha256sum "$OUT/immich-optimizer" | cut -d' ' -f1) source=$stock_ref"
+  export IO_PILOT_STOCK_V043=1
+else
+  CGO_ENABLED=0 GOOS=linux GOARCH="$ARCH" go build -ldflags "-X main.version=e2e" -o "$OUT/immich-optimizer" ./cmd/optimizer
+fi
 
 "${COMPOSE[@]}" up -d
 echo "Waiting for Immich on port $E2E_PORT..."
