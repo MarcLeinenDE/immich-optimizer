@@ -1,4 +1,4 @@
-name: Combined software Library storage characterization
+name: Library native sidecar attribution
 
 on:
   push:
@@ -50,6 +50,6 @@ jobs:
           test "$(git hash-object "$RUNNER_TEMP/library-storage/book.jpg")" = c5ec7f83cd095a9fcef2b0747752f2f109110d7a
       - name: Verify unchanged projection guard syntax
         run: sh -n scripts/profile-video-projection-safe.sh
-      - name: Measure Library linked storage with retained trash
+      - name: Isolate native tags and metadata sidecar overhead
         run: |
-          IO_PILOT_FIXTURES="$RUNNER_TEMP/library-storage" scripts/e2e-test.sh immich-optimizer:tiff-pilot -v -run '^TestCandidateSoftwareLibraryStorage$'
+          IO_PILOT_FIXTURES="$RUNNER_TEMP/library-storage" scripts/e2e-test.sh immich-optimizer:tiff-pilot -v -run '^TestCandidateLibrarySidecarAttribution$'

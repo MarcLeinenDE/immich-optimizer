@@ -28,10 +28,10 @@ type candidateLibraryFile struct {
 }
 
 type candidateLibrarySnapshot struct {
-	Active, TrashOnly, Total int64
+	Active, TrashOnly, Total, ActiveSidecar int64
 }
 
-func candidateLibraryInventory(t *testing.T, u *user, expected map[string][]byte, activeID string, label string) candidateLibrarySnapshot {
+func candidateLibraryInventory(t *testing.T, u *user, expected map[string][]byte, activeID string, label string, requireSidecar ...bool) candidateLibrarySnapshot {
 	t.Helper()
 	uuid := regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
 	if !uuid.MatchString(u.id) || expected[activeID] == nil {
@@ -85,7 +85,7 @@ func candidateLibraryInventory(t *testing.T, u *user, expected map[string][]byte
 		}
 		var files []measured
 		originals := map[string]int{}
-		preview, thumb := false, false
+		preview, thumb, sidecar := false, false, false
 		for _, f := range result.Files {
 			if _, ok := expected[f.ID]; !ok {
 				t.Fatalf("unexpected owner asset in inventory: %s", f.ID)
@@ -105,12 +105,16 @@ func candidateLibraryInventory(t *testing.T, u *user, expected map[string][]byte
 			if f.ID == activeID {
 				preview = preview || f.Kind == "preview"
 				thumb = thumb || f.Kind == "thumbnail"
+				sidecar = sidecar || f.Kind == "sidecar"
 			}
 			if f.Kind == "encoded_video" {
 				t.Fatal("unexpected video derivative for still control")
 			}
 		}
 		ready := preview && thumb
+		if len(requireSidecar) > 0 && requireSidecar[0] {
+			ready = ready && sidecar
+		}
 		for id := range expected {
 			ready = ready && originals[id] == 1
 		}
@@ -171,6 +175,13 @@ func candidateLibraryInventory(t *testing.T, u *user, expected map[string][]byte
 		t.Fatal("inventory changed during verification")
 	}
 	var result candidateLibrarySnapshot
+	sidecars := map[string]bool{}
+	for _, f := range files {
+		if active[f.Physical] && f.Kind == "sidecar" && !sidecars[f.Physical] {
+			result.ActiveSidecar += f.Size
+			sidecars[f.Physical] = true
+		}
+	}
 	for physical, n := range sizes {
 		result.Total += n
 		if active[physical] {
@@ -303,5 +314,105 @@ func TestCandidateSoftwareLibraryStorage(t *testing.T) {
 				actual.Total-baseline.Total, actual.Active-baseline.Total,
 				actual.Total>baseline.Total, actual.Active>baseline.Total)
 		})
+	}
+}
+
+// Isolate the native command-tag lifecycle from the optimizer's metadata
+// record. A tagged baseline is diagnostic only: the original untagged
+// baseline remains the user's strict active-storage acceptance reference.
+func TestCandidateLibrarySidecarAttribution(t *testing.T) {
+	dir := os.Getenv("IO_PILOT_FIXTURES")
+	if dir == "" {
+		t.Fatal("verified fixture directory required")
+	}
+	root, err := filepath.Abs("..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sourcePath := filepath.Join(dir, "book.jpg")
+	source, err := os.ReadFile(sourcePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, mode := range []string{"metadata-only", "native-tags", "optimizer-keep"} {
+		t.Run(mode, func(t *testing.T) {
+			u := newUser(t)
+			status, body := u.upload(t, immichURL, sourcePath, "book.jpg", nil)
+			if status != http.StatusCreated || body["id"] == "" {
+				t.Fatalf("initial upload: %d", status)
+			}
+			a := u.waitReady(t, body["id"])
+			expected := map[string][]byte{a.ID: source}
+			snapshot := func(stage string, requireSidecar ...bool) candidateLibrarySnapshot {
+				t.Helper()
+				return candidateLibraryInventory(t, u, expected, a.ID, mode+"-"+stage, requireSidecar...)
+			}
+			before := snapshot("before")
+			if before.ActiveSidecar != 0 || before.TrashOnly != 0 {
+				t.Fatal("expected fresh no-sidecar baseline")
+			}
+			var tagged, final candidateLibrarySnapshot
+			switch mode {
+			case "metadata-only":
+				// Same supported API as writeKept, isolated test-only key.
+				must(t, u.key, http.MethodPut, "/assets/"+a.ID+"/metadata",
+					map[string]any{"items": []map[string]any{{"key": "storage-probe", "value": map[string]any{"checked": true}}}}, nil)
+				var items []struct {
+					Key string `json:"key"`
+					Value map[string]any `json:"value"`
+				}
+				must(t, u.key, http.MethodGet, "/assets/"+a.ID+"/metadata", nil, &items)
+				found := false
+				for _, item := range items {
+					found = found || (item.Key == "storage-probe" && item.Value["checked"] == true)
+				}
+				if !found {
+					t.Fatal("metadata-only record missing")
+				}
+				final = snapshot("after-metadata")
+				if final.ActiveSidecar != 0 || final.Active != before.Active {
+					t.Fatal("metadata-only API caused linked storage growth")
+				}
+			case "native-tags", "optimizer-keep":
+				u.tag(t, tagConvert, a.ID)
+				tagged = snapshot("tagged", true)
+				if !contains(u.tags(t, a.ID), tagConvert) || tagged.ActiveSidecar <= 0 ||
+					tagged.Active-before.Active != tagged.ActiveSidecar {
+					t.Fatal("native tag addition did not isolate sidecar growth")
+				}
+				if mode == "native-tags" {
+					u.untag(t, tagConvert, a.ID)
+				} else {
+					code, logs, audit := runLibrary(t, u, sharedDir(t), map[string]string{
+						"IO_TASKS_FILE": candidateSoftwareProtectedProfile,
+						"E2E_TAGS": "own",
+					}, root+":/research:ro", "--cpus=4", "--memory=8g")
+					if code != 0 {
+						t.Fatalf("library exited %d: %s", code, logs)
+					}
+					m := u.marker(t, a.ID)
+					if m == nil || m["kept.note"] != "conversion gave no size reduction" ||
+						replacedBy(audit, a.ID) != "" || !contains(events(audit, a.ID), "kept") {
+						t.Fatal("expected unchanged library asset and kept marker")
+					}
+				}
+				final = snapshot("after-untag", true)
+				if contains(u.tags(t, a.ID), tagConvert) || final.ActiveSidecar <= 0 ||
+					final.Active-before.Active != final.ActiveSidecar {
+					t.Fatal("native tag removal did not leave isolated sidecar growth")
+				}
+			}
+			if len(u.live(t)) != 1 || u.asset(t, a.ID).IsTrashed ||
+				!bytes.Equal(retirementOriginal(t, u, immichURL, a.ID), source) ||
+				final.TrashOnly != 0 {
+				t.Fatal("original asset changed")
+			}
+			t.Logf("SIDECAR_ATTRIBUTION mode=%s before=%d tagged=%d tagged_sidecar=%d final=%d final_sidecar=%d delta=%d",
+				mode, before.Active, tagged.Active, tagged.ActiveSidecar, final.Active, final.ActiveSidecar, final.Active-before.Active)
+		})
+	}
+	after, err := os.ReadFile(sourcePath)
+	if err != nil || !bytes.Equal(after, source) {
+		t.Fatal("reference changed")
 	}
 }
