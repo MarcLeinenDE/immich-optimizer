@@ -1,4 +1,4 @@
-name: User profile playback policy guard
+name: Photo fullsize storage characterization
 
 on:
   push:
@@ -42,7 +42,7 @@ jobs:
         run: |
           sh -n scripts/profile-q80-resize.sh
           bash -n scripts/profile-q80-real-photo-test.sh
-      - name: Check user profile guard syntax and active storage
+      - name: Measure fullsize derivatives on isolated server
         run: |
           sh -n scripts/profile-video-playback-safe.sh
-          scripts/e2e-test.sh immich-optimizer:tiff-pilot -v -run '^TestCandidateUserProfilePlaybackGuard$'
+          scripts/e2e-test.sh immich-optimizer:tiff-pilot -v -run '^TestCandidatePhotoFullsizeStorage$'

@@ -20,7 +20,7 @@ import (
 // Inspect only the isolated io-e2e Compose project, using the pinned
 // Immich v3.4.2 asset/asset_file schema. No database or filesystem writes.
 type candidateStorage struct {
-	Original, Encoded, Images, Other, Total int64
+	Original, Encoded, Images, Other, Total, Fullsize int64
 }
 
 func candidateAssetStorage(t *testing.T, u *user, id, label string, original []byte, expectDirectPlayback bool) candidateStorage {
@@ -28,14 +28,14 @@ func candidateAssetStorage(t *testing.T, u *user, id, label string, original []b
 	return candidateLinkedStorage(t, u, id, label, original, false, expectDirectPlayback)
 }
 
-func candidatePhotoStorage(t *testing.T, u *user, id, label string, original []byte) candidateStorage {
+func candidatePhotoStorage(t *testing.T, u *user, id, label string, original []byte, expectFullsize ...bool) candidateStorage {
 	t.Helper()
-	return candidateLinkedStorage(t, u, id, label, original, true, false)
+	return candidateLinkedStorage(t, u, id, label, original, true, false, expectFullsize...)
 }
 
 // Photo inventories use the same read-only, owner-scoped physical-file
 // accounting, but never invoke a video playback endpoint.
-func candidateLinkedStorage(t *testing.T, u *user, id, label string, original []byte, photo, expectDirectPlayback bool) candidateStorage {
+func candidateLinkedStorage(t *testing.T, u *user, id, label string, original []byte, photo, expectDirectPlayback bool, expectFullsize ...bool) candidateStorage {
 	t.Helper()
 	uuid := regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
 	if !uuid.MatchString(id) || !uuid.MatchString(u.id) {
@@ -95,6 +95,7 @@ func candidateLinkedStorage(t *testing.T, u *user, id, label string, original []
 		for _, f:=range rows { have[f.Kind]=true }
 		ready:=have["original"] && have["thumbnail"] && have["preview"] &&
 			(have["encoded_video"] == (!photo && !expectDirectPlayback))
+		if len(expectFullsize)>0 { ready = ready && have["fullsize"]==expectFullsize[0] }
 		serialized,err:=json.Marshal(rows)
 		if err!=nil { t.Fatal(err) }
 		if ready {
@@ -146,7 +147,8 @@ func candidateLinkedStorage(t *testing.T, u *user, id, label string, original []
 				t.Fatalf("persisted %s differs from actual HTTP response",f.Kind)
 			}
 			if f.Kind=="original" { total.Original+=n } else { total.Encoded+=n }
-		case "preview","thumbnail","fullsize": total.Images+=n
+		case "preview","thumbnail": total.Images+=n
+		case "fullsize": total.Images+=n; total.Fullsize+=n
 		default: total.Other+=n
 		}
 		total.Total+=n
