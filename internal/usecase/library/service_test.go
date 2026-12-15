@@ -1656,6 +1656,7 @@ func TestVerifiedCopyWithChangedOriginalKeepsBoth(t *testing.T) {
 func TestChangesAroundTheOriginalDuringTheSwapStopIt(t *testing.T) {
 	cases := map[string]func(f *fakeImmich, a *fakeAsset){
 		"album":   func(f *fakeImmich, a *fakeAsset) { a.albums = append(a.albums, "album-late") },
+		"library": func(f *fakeImmich, a *fakeAsset) { a.LibraryID = "protected" },
 		"link":    func(f *fakeImmich, a *fakeAsset) { a.links = append(a.links, "link-late") },
 		"face":    func(f *fakeImmich, a *fakeAsset) { a.faces = append(a.faces, entity.LibraryFace{PersonID: "bob"}) },
 		"comment": func(f *fakeImmich, a *fakeAsset) { f.sharedAlbums["album-1"] = true; f.activity["album-1/"+a.ID] = 1 },
@@ -1701,5 +1702,122 @@ func TestReplaceChecksTheAssetAsItIsNow(t *testing.T) {
 				t.Fatalf("%+v, %v, trashed %v", sum, err, a.IsTrashed)
 			}
 		})
+	}
+}
+
+// These are defensive authority checks with synthetic stale snapshots or
+// inconsistent provenance. Immich normally assigns external path identity
+// at import; the tests do not claim a supported move-to-library operation.
+func TestExternalLibrarySecondCopyRecheck(t *testing.T) {
+	h := newHarness(t)
+	data := photo(1)
+	old, conv := convertOne(t, h, data)
+	old.deleted = true
+	again := h.im.add("IMG_1.jpg", data)
+	listed := again.LibraryAsset
+	again.LibraryID = "protected"
+	j, err := audit.Open(h.logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer j.Close()
+	h.im.calls = nil
+	svc := New(h.cfg, h.im, h.conv, j, nil)
+	err = svc.secondCopy(context.Background(), listed, conv.ID, &tally{})
+	var skipped *errSkip
+	if !errors.As(err, &skipped) || again.IsTrashed || again.deleted || len(h.im.calls) != 0 {
+		t.Fatalf("external second-copy check: err=%v calls=%v", err, h.im.calls)
+	}
+}
+
+func TestExternalLibraryCannotAuthorizeSecondCopyTrash(t *testing.T) {
+	h := newHarness(t)
+	data := photo(1)
+	old, conv := convertOne(t, h, data)
+	old.deleted = true
+	again := h.im.add("IMG_1.jpg", data)
+	conv.LibraryID = "protected"
+	j, err := audit.Open(h.logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer j.Close()
+	h.im.calls = nil
+	svc := New(h.cfg, h.im, h.conv, j, nil)
+	err = svc.secondCopy(context.Background(), again.LibraryAsset, conv.ID, &tally{})
+	if !errors.Is(err, errNotSecondCopy) || again.IsTrashed || len(h.im.calls) != 0 {
+		t.Fatalf("external conversion authorized trash: err=%v calls=%v", err, h.im.calls)
+	}
+}
+
+func TestExternalLibraryRecoveryKeepsBoth(t *testing.T) {
+	for _, state := range []string{entity.MarkerStatePending, entity.MarkerStateVerified} {
+		t.Run(state, func(t *testing.T) {
+			h := newHarness(t)
+			old := h.im.add("IMG_1.jpg", photo(1))
+			old.LibraryID = "protected"
+			old.Checksum = sha([]byte("path:/protected/IMG_1.jpg"))
+			n := pendingCopy(h, old)
+			withState(n, state)
+			n.FileCreatedAt, n.FileModifiedAt, n.LocalDateTime = old.FileCreatedAt, old.FileModifiedAt, old.LocalDateTime
+			n.Width, n.Height = old.Width, old.Height
+			sum, err := h.run()
+			if err != nil || sum.Replaced != 0 || sum.RolledBack != 0 || sum.Finalized != 0 ||
+				old.IsTrashed || old.deleted || n.IsTrashed || n.deleted || len(h.im.calls) != 0 {
+				t.Fatalf("external recovery changed assets: summary=%+v err=%v calls=%v", sum, err, h.im.calls)
+			}
+			if m := h.marker(n.ID); m == nil || m.State != state || !h.im.hasTag(n, TagReview) {
+				t.Fatalf("unfinished copy must retain its state and review tag: marker=%+v", m)
+			}
+		})
+	}
+}
+
+func TestExternalLibraryRecoveryFreshCopyCheck(t *testing.T) {
+	h := newHarness(t)
+	old := h.im.add("IMG_1.jpg", photo(1))
+	n := pendingCopy(h, old)
+	listed := n.LibraryAsset
+	n.LibraryID = "protected"
+	j, err := audit.Open(h.logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer j.Close()
+	svc := New(h.cfg, h.im, h.conv, j, nil)
+	err = svc.resumePending(context.Background(), listed, h.marker(n.ID), &tally{})
+	var skipped *errSkip
+	if !errors.As(err, &skipped) || n.deleted || n.IsTrashed || old.IsTrashed || len(h.im.calls) != 0 {
+		t.Fatalf("external pending copy changed: err=%v calls=%v", err, h.im.calls)
+	}
+}
+
+// Synthetic inconsistent API responses; native external imports normally
+// use path hashes, not the content hash used by managed uploads.
+func TestExternalLibraryDuplicateTargetRejected(t *testing.T) {
+	h := newHarness(t)
+	old := h.im.add("IMG_1.jpg", photo(1))
+	n := pendingCopy(h, old)
+	n.LibraryID = "protected"
+	sum, err := h.run()
+	if err != nil || sum.Replaced != 0 || n.deleted || n.IsTrashed || old.IsTrashed || len(h.im.calls) != 0 {
+		t.Fatalf("external duplicate target changed: summary=%+v err=%v calls=%v", sum, err, h.im.calls)
+	}
+}
+
+func TestExternalLibraryRollbackTargetRejected(t *testing.T) {
+	h := newHarness(t)
+	old := h.im.add("IMG_1.jpg", photo(1))
+	n := pendingCopy(h, old)
+	n.LibraryID = "protected"
+	j, err := audit.Open(h.logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer j.Close()
+	svc := New(h.cfg, h.im, h.conv, j, nil)
+	if err := svc.deleteManagedTarget(context.Background(), &old.LibraryAsset, n.ID); err == nil ||
+		n.deleted || n.IsTrashed || len(h.im.calls) != 0 {
+		t.Fatalf("external rollback target changed: err=%v calls=%v", err, h.im.calls)
 	}
 }
