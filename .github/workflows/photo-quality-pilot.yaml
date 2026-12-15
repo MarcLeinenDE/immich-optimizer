@@ -1,4 +1,4 @@
-name: Photo fullsize tight storage budget
+name: User profile fullsize protection
 
 on:
   push:
@@ -42,7 +42,7 @@ jobs:
         run: |
           sh -n scripts/profile-q80-resize.sh
           bash -n scripts/profile-q80-real-photo-test.sh
-      - name: Measure compressed JPEG fullsize storage on isolated server
+      - name: Verify conservative user image policy guard
         run: |
           sh -n scripts/profile-video-playback-safe.sh
-          scripts/e2e-test.sh immich-optimizer:tiff-pilot -v -run '^TestCandidatePhotoFullsizeTightBudget$'
+          scripts/e2e-test.sh immich-optimizer:tiff-pilot -v -run '^TestCandidatePhotoFullsizeProfileGuard$'

@@ -18,16 +18,26 @@ import (
 // Change exactly one setting in the disposable io-e2e server, restore it,
 // and never change a real deployment or bypass the supported API.
 func TestCandidatePhotoFullsizeStorage(t *testing.T) {
-	candidatePhotoFullsizeStorage(t, false)
+	candidatePhotoFullsizeStorage(t, false, "")
 }
 
 // A bounded challenge: already compressed JPEGs can leave less headroom
 // for the newly introduced fullsize derivative. Characterize, not accept.
 func TestCandidatePhotoFullsizeTightBudget(t *testing.T) {
-	candidatePhotoFullsizeStorage(t, true)
+	candidatePhotoFullsizeStorage(t, true, "")
 }
 
-func candidatePhotoFullsizeStorage(t *testing.T, tight bool) {
+// User-side guard: the two observed regressions must now fall back, while
+// a positive disabled-policy control must still genuinely optimize.
+func TestCandidatePhotoFullsizeProfileGuard(t *testing.T) {
+	for _, mode := range []string{"enabled", "disabled", "missing"} {
+		t.Run(mode, func(t *testing.T) {
+			candidatePhotoFullsizeStorage(t, mode=="enabled", mode)
+		})
+	}
+}
+
+func candidatePhotoFullsizeStorage(t *testing.T, tight bool, guardMode string) {
 	t.Helper()
 	parsed, err := url.Parse(immichURL)
 	if err != nil || parsed.Scheme != "http" || parsed.Hostname() != "127.0.0.1" ||
@@ -55,7 +65,8 @@ func candidatePhotoFullsizeStorage(t *testing.T, tight bool) {
 	if !ok || fullsize["enabled"] != false || fullsize["format"] != "jpeg" || fullsize["quality"] != float64(80) {
 		t.Fatal("expected pinned default fullsize policy, disabled JPEG quality 80")
 	}
-	fullsize["enabled"] = true
+	enableFullsize := guardMode!="disabled" && guardMode!="missing"
+	fullsize["enabled"] = enableFullsize
 	// Verify the ordinary user can see the flag without admin access.
 	control := newUser(t)
 	readFlag := func(want bool) {
@@ -73,17 +84,19 @@ func candidatePhotoFullsizeStorage(t *testing.T, tight bool) {
 		}
 	}
 	readFlag(false)
-	t.Cleanup(func(){
-		if status := call(t, admin(t), http.MethodPut, "/admin/config", original, nil); status != http.StatusOK {
-			t.Errorf("restore isolated configuration: HTTP %d", status)
-			return
+	if enableFullsize {
+		t.Cleanup(func(){
+			if status := call(t, admin(t), http.MethodPut, "/admin/config", original, nil); status != http.StatusOK {
+				t.Errorf("restore isolated configuration: HTTP %d", status)
+				return
+			}
+			readFlag(false)
+		})
+		if status := call(t, admin(t), http.MethodPut, "/admin/config", changed, nil); status != http.StatusOK {
+			t.Fatalf("enable isolated fullsize setting: HTTP %d", status)
 		}
-		readFlag(false)
-	})
-	if status := call(t, admin(t), http.MethodPut, "/admin/config", changed, nil); status != http.StatusOK {
-		t.Fatalf("enable isolated fullsize setting: HTTP %d", status)
 	}
-	readFlag(true)
+	readFlag(enableFullsize)
 
 	work := sharedDir(t)
 	run := func(tool string, args ...string) {
@@ -94,7 +107,34 @@ func candidatePhotoFullsizeStorage(t *testing.T, tight bool) {
 			t.Fatalf("%s: %v: %s",tool,err,out)
 		}
 	}
-	proxy := candidateCombinedProxy(t, "/research/docs/research/profile-software-media-policy.yaml")
+	var proxy string
+	if guardMode=="" {
+		proxy = candidateCombinedProxy(t, "/research/docs/research/profile-software-media-policy.yaml")
+	} else {
+		// Read just the user-visible flag; neither admin config nor a key
+		// is passed to the conversion task.
+		var userPolicy candidatePolicyConfig
+		must(t, control.key, http.MethodGet, "/config", nil, &userPolicy)
+		if userPolicy.Image==nil || userPolicy.Image.Fullsize==nil ||
+			userPolicy.Image.Fullsize.Enabled==nil || *userPolicy.Image.Fullsize.Enabled!=enableFullsize {
+			t.Fatal("invalid user-visible image policy")
+		}
+		snapshot := "image-policy.json"
+		if guardMode=="missing" {
+			snapshot = "missing-policy.json"
+		} else {
+			raw, err := json.Marshal(map[string]any{"schema":1,"serverVersion":"3.4.2",
+				"fullsizeEnabled":*userPolicy.Image.Fullsize.Enabled})
+			if err!=nil { t.Fatal(err) }
+			if err:=os.WriteFile(filepath.Join(work,snapshot),raw,0o644); err!=nil { t.Fatal(err) }
+		}
+		root,err := filepath.Abs("..")
+		if err!=nil { t.Fatal(err) }
+		_,proxy = startOptimizer(t,map[string]string{
+			"IO_MODE":"proxy","IO_TASKS_FILE":"/research/docs/research/profile-software-media-storage-safe.yaml",
+			"IO_PROXY_CONVERT_DOWNLOADS":"false","IO_PROFILE_IMAGE_POLICY_FILE":"/policy/"+snapshot,
+		},true,sharedDir(t)+":/undone",root+":/research:ro",work+":/policy:ro","--cpus=4","--memory=8g")
+	}
 	type controlCase struct{ name, size, quality string }
 	cases := []controlCase{
 		{"above-cap", "6000x4000", "2"}, {"below-cap","4032x3024","2"},
@@ -104,6 +144,9 @@ func candidatePhotoFullsizeStorage(t *testing.T, tight bool) {
 		cases = []controlCase{
 			{"tight-q12","4032x3024","12"}, {"tight-q24","4032x3024","24"},
 		}
+	}
+	if guardMode=="disabled" || guardMode=="missing" {
+		cases = []controlCase{{"below-cap","4032x3024","2"}}
 	}
 	optimized := 0
 	for _, tc := range cases {
@@ -132,9 +175,12 @@ func candidatePhotoFullsizeStorage(t *testing.T, tight bool) {
 				t.Fatal("original identity or primary size invariant")
 			}
 			kept := bytes.Equal(stored,source)
+			if guardMode!="" && kept!=(guardMode!="disabled") {
+				t.Fatalf("unexpected guard decision: mode=%s kept=%t",guardMode,kept)
+			}
 			ext := ".jxl"
 			if kept {
-				if !tight || m!=nil || b.OriginalMimeType!="image/jpeg" {
+				if (!tight && guardMode=="") || m!=nil || b.OriginalMimeType!="image/jpeg" {
 					t.Fatal("unexpected fallback or provenance")
 				}
 				ext = ".jpg"
@@ -159,8 +205,16 @@ func candidatePhotoFullsizeStorage(t *testing.T, tight bool) {
 			// Require the fullsize derivative of every genuine JXL, and its
 			// absence on unchanged JPEGs.
 			baseline := candidatePhotoStorage(t,direct,a.ID,"fullsize-direct-"+tc.name,source,false)
-			actual := candidatePhotoStorage(t,u,b.ID,"fullsize-proxy-"+tc.name,stored,!kept)
-			if baseline.Fullsize!=0 || (actual.Fullsize>0)==kept { t.Fatal("unexpected fullsize state") }
+			expectFullsize := enableFullsize && !kept
+			actual := candidatePhotoStorage(t,u,b.ID,"fullsize-proxy-"+tc.name,stored,expectFullsize)
+			if baseline.Fullsize!=0 || (actual.Fullsize>0)!=expectFullsize { t.Fatal("unexpected fullsize state") }
+			if guardMode!="" && actual.Total>baseline.Total {
+				t.Fatalf("guard active storage increased: %d -> %d",baseline.Total,actual.Total)
+			}
+			if guardMode!="" {
+				t.Logf("FULLSIZE_GUARD mode=%s case=%s kept=%t baseline=%d actual=%d fullsize=%d",
+					guardMode,tc.name,kept,baseline.Total,actual.Total,actual.Fullsize)
+			}
 			after,err := os.ReadFile(path)
 			if err!=nil || !bytes.Equal(source,after) { t.Fatal("reference changed") }
 			t.Logf("FULLSIZE_FINDING case=%s input=%d stored=%d baseline=%d actual=%d fullsize=%d delta=%d growth=%t kept=%t",
