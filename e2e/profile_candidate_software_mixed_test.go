@@ -4,6 +4,7 @@ package e2e
 
 import (
 	"bytes"
+	"encoding/json"
 	"net/http"
 	"os"
 	"os/exec"
@@ -23,6 +24,11 @@ func TestCandidateSoftwareMixedTimeline(t *testing.T) {
 // The same normal-media controls must pass with the TIFF route present.
 func TestCandidateSoftwareTIFFMixedTimeline(t *testing.T) {
 	candidateSoftwareMixedTimeline(t, "/research/docs/research/profile-software-media-tiff.yaml")
+}
+
+// Final combined user-profile smoke test, not a native app regression.
+func TestCandidateStorageSafeMixedTimeline(t *testing.T) {
+	candidateSoftwareMixedTimeline(t, "/research/docs/research/profile-software-media-storage-safe.yaml")
 }
 
 func candidateSoftwareMixedTimeline(t *testing.T, tasksFile string) {
@@ -60,10 +66,44 @@ func candidateSoftwareMixedTimeline(t *testing.T, tasksFile string) {
 	saved := httpc
 	httpc = &http.Client{Timeout: 8 * time.Minute}
 	defer func() { httpc = saved }()
-	_, proxy := startOptimizer(t, map[string]string{
+	env := map[string]string{
 		"IO_MODE": "proxy", "IO_TASKS_FILE": tasksFile,
 		"IO_PROXY_CONVERT_DOWNLOADS": "false",
-	}, true, sharedDir(t)+":/undone", root+":/research:ro", "--cpus=4", "--memory=8g")
+	}
+	mounts := []string{sharedDir(t)+":/undone", root+":/research:ro", "--cpus=4", "--memory=8g"}
+	if tasksFile=="/research/docs/research/profile-software-media-storage-safe.yaml" {
+		// Project only the minimal media-policy fields into read-only
+		// user snapshots. No credentials in the optimizer environment.
+		var p candidatePolicyConfig
+		must(t, admin(t), http.MethodGet, "/admin/config", nil, &p)
+		if p.FFmpeg==nil || p.FFmpeg.Transcode!="required" ||
+			!contains(p.FFmpeg.AcceptedVideo,"h264") || contains(p.FFmpeg.AcceptedVideo,"hevc") {
+			t.Fatal("expected pinned Required/AVC test policy")
+		}
+		control := newUser(t)
+		var userPolicy candidatePolicyConfig
+		must(t, control.key, http.MethodGet, "/config", nil, &userPolicy)
+		if userPolicy.Image==nil || userPolicy.Image.Fullsize==nil ||
+			userPolicy.Image.Fullsize.Enabled==nil || *userPolicy.Image.Fullsize.Enabled {
+			t.Fatal("expected user-visible fullsize-disabled policy")
+		}
+		snapshots := map[string]map[string]any{
+			"video.json": {"schema":1,"serverVersion":"3.4.2","transcode":p.FFmpeg.Transcode,
+				"acceptedVideoCodecs":p.FFmpeg.AcceptedVideo,"acceptedAudioCodecs":p.FFmpeg.AcceptedAudio,
+				"acceptedContainers":p.FFmpeg.AcceptedContainers},
+			"image.json": {"schema":1,"serverVersion":"3.4.2","fullsizeEnabled":false},
+		}
+		policyDir:=sharedDir(t)
+		for name,value:=range snapshots {
+			raw,err:=json.Marshal(value)
+			if err!=nil { t.Fatal(err) }
+			if err:=os.WriteFile(filepath.Join(policyDir,name),raw,0o644); err!=nil { t.Fatal(err) }
+		}
+		env["IO_PROFILE_PLAYBACK_POLICY_FILE"]="/policy/video.json"
+		env["IO_PROFILE_IMAGE_POLICY_FILE"]="/policy/image.json"
+		mounts=append(mounts,policyDir+":/policy:ro")
+	}
+	_, proxy := startOptimizer(t, env, true, mounts...)
 	direct, u := newUser(t), newUser(t)
 	type entry struct {
 		path, ext string
