@@ -18,6 +18,17 @@ import (
 // Change exactly one setting in the disposable io-e2e server, restore it,
 // and never change a real deployment or bypass the supported API.
 func TestCandidatePhotoFullsizeStorage(t *testing.T) {
+	candidatePhotoFullsizeStorage(t, false)
+}
+
+// A bounded challenge: already compressed JPEGs can leave less headroom
+// for the newly introduced fullsize derivative. Characterize, not accept.
+func TestCandidatePhotoFullsizeTightBudget(t *testing.T) {
+	candidatePhotoFullsizeStorage(t, true)
+}
+
+func candidatePhotoFullsizeStorage(t *testing.T, tight bool) {
+	t.Helper()
 	parsed, err := url.Parse(immichURL)
 	if err != nil || parsed.Scheme != "http" || parsed.Hostname() != "127.0.0.1" ||
 		network != "io-e2e_default" || internalURL != "http://immich-server:2283" {
@@ -84,14 +95,23 @@ func TestCandidatePhotoFullsizeStorage(t *testing.T) {
 		}
 	}
 	proxy := candidateCombinedProxy(t, "/research/docs/research/profile-software-media-policy.yaml")
-	for _, tc := range []struct{ name, size string }{
-		{"above-cap", "6000x4000"}, {"below-cap","4032x3024"},
-	} {
+	type controlCase struct{ name, size, quality string }
+	cases := []controlCase{
+		{"above-cap", "6000x4000", "2"}, {"below-cap","4032x3024","2"},
+	}
+	if tight {
+		// Fixed quality controls, no parameter search or repeated retries.
+		cases = []controlCase{
+			{"tight-q12","4032x3024","12"}, {"tight-q24","4032x3024","24"},
+		}
+	}
+	optimized := 0
+	for _, tc := range cases {
 		t.Run(tc.name,func(t *testing.T){
 			name := tc.name+".jpg"
 			run("ffmpeg","-hide_banner","-nostdin","-v","error","-filter_threads","2",
 				"-f","lavfi","-i","testsrc=size="+tc.size+":rate=1,drawgrid=w=16:h=16:t=1:c=white@0.18",
-				"-frames:v","1","-c:v","mjpeg","-q:v","2","-pix_fmt","yuvj444p","-threads","1","/work/"+name)
+				"-frames:v","1","-c:v","mjpeg","-q:v",tc.quality,"-pix_fmt","yuvj444p","-threads","1","/work/"+name)
 			run("exiftool","-overwrite_original","-Comment=","/work/"+name)
 			path := filepath.Join(work,name)
 			source,err := os.ReadFile(path)
@@ -108,26 +128,46 @@ func TestCandidatePhotoFullsizeStorage(t *testing.T) {
 			m := u.marker(t,b.ID)
 			if !bytes.Equal(retirementOriginal(t,direct,immichURL,a.ID),source) ||
 				a.Checksum!=sha1Base64(t,path) || b.IsTrashed || len(u.live(t))!=1 ||
-				b.OriginalMimeType!="image/jxl" || len(stored)>=len(source) ||
-				m==nil || m["original.sha1"]!=fileSHA1(t,path) {
-				t.Fatal("expected genuine smaller JXL and unchanged native source")
+				len(stored)>len(source) {
+				t.Fatal("original identity or primary size invariant")
 			}
-			local := filepath.Join(work,"stored-"+tc.name+".jxl")
+			kept := bytes.Equal(stored,source)
+			ext := ".jxl"
+			if kept {
+				if !tight || m!=nil || b.OriginalMimeType!="image/jpeg" {
+					t.Fatal("unexpected fallback or provenance")
+				}
+				ext = ".jpg"
+			} else {
+				if b.OriginalMimeType!="image/jxl" || len(stored)>=len(source) ||
+					m==nil || m["original.sha1"]!=fileSHA1(t,path) {
+					t.Fatal("expected genuine smaller JXL with original provenance")
+				}
+				optimized++
+			}
+			local := filepath.Join(work,"stored-"+tc.name+ext)
 			if err := os.WriteFile(local,stored,0o644); err!=nil { t.Fatal(err) }
-			if b.Checksum!=sha1Base64(t,local) || m["latest.sha1"]!=fileSHA1(t,local) {
+			if b.Checksum!=sha1Base64(t,local) || (!kept && m["latest.sha1"]!=fileSHA1(t,local)) {
 				t.Fatal("stored candidate checksum mismatch")
 			}
-			run("djxl","/work/"+filepath.Base(local),"/work/decoded-"+tc.name+".png","--num_threads=4")
-			candidateDecode(t,filepath.Join(work,"decoded-"+tc.name+".png"),false)
-			// Require the new fullsize file rather than accepting a premature
-			// inventory taken before the asynchronous thumbnail job finishes.
+			if kept {
+				candidateDecode(t,local,false)
+			} else {
+				run("djxl","/work/"+filepath.Base(local),"/work/decoded-"+tc.name+".png","--num_threads=4")
+				candidateDecode(t,filepath.Join(work,"decoded-"+tc.name+".png"),false)
+			}
+			// Require the fullsize derivative of every genuine JXL, and its
+			// absence on unchanged JPEGs.
 			baseline := candidatePhotoStorage(t,direct,a.ID,"fullsize-direct-"+tc.name,source,false)
-			actual := candidatePhotoStorage(t,u,b.ID,"fullsize-proxy-"+tc.name,stored,true)
-			if baseline.Fullsize!=0 || actual.Fullsize<=0 { t.Fatal("missing isolated fullsize difference") }
+			actual := candidatePhotoStorage(t,u,b.ID,"fullsize-proxy-"+tc.name,stored,!kept)
+			if baseline.Fullsize!=0 || (actual.Fullsize>0)==kept { t.Fatal("unexpected fullsize state") }
 			after,err := os.ReadFile(path)
 			if err!=nil || !bytes.Equal(source,after) { t.Fatal("reference changed") }
-			t.Logf("FULLSIZE_FINDING case=%s input=%d stored=%d baseline=%d actual=%d fullsize=%d delta=%d growth=%t",
-				tc.name,len(source),len(stored),baseline.Total,actual.Total,actual.Fullsize,actual.Total-baseline.Total,actual.Total>baseline.Total)
+			t.Logf("FULLSIZE_FINDING case=%s input=%d stored=%d baseline=%d actual=%d fullsize=%d delta=%d growth=%t kept=%t",
+				tc.name,len(source),len(stored),baseline.Total,actual.Total,actual.Fullsize,actual.Total-baseline.Total,actual.Total>baseline.Total,kept)
 		})
 	}
+	// Both fallbacks would be a valid bounded finding, not evidence that
+	// all smaller JXL outputs are safe. Do not iterate quality settings.
+	t.Logf("FULLSIZE_BUDGET tight=%t compared=%d optimized=%d",tight,len(cases),optimized)
 }
