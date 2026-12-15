@@ -32,8 +32,6 @@ func TestCandidatePhotoFullsizeStorage(t *testing.T) {
 	if err != nil || !strings.Contains("\n"+strings.TrimSpace(string(port))+"\n", "\n"+parsed.Host+"\n") {
 		t.Fatal("isolated server port does not match test endpoint")
 	}
-	root, err := filepath.Abs("..")
-	if err != nil { t.Fatal(err) }
 	var original map[string]any
 	must(t, admin(t), http.MethodGet, "/admin/config", nil, &original)
 	raw, err := json.Marshal(original)
