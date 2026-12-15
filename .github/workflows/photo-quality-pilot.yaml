@@ -1,4 +1,4 @@
-name: Storage policy read-only feasibility
+name: User profile playback policy guard
 
 on:
   push:
@@ -42,6 +42,7 @@ jobs:
         run: |
           sh -n scripts/profile-q80-resize.sh
           bash -n scripts/profile-q80-real-photo-test.sh
-      - name: Check media policy model and native API controls
+      - name: Check user profile guard syntax and active storage
         run: |
-          scripts/e2e-test.sh immich-optimizer:photo-pilot -v -run '^TestCandidateStoragePolicy(Model|API)$'
+          sh -n scripts/profile-video-playback-safe.sh
+          scripts/e2e-test.sh immich-optimizer:tiff-pilot -v -run '^TestCandidateUserProfilePlaybackGuard$'
