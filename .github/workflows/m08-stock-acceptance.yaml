@@ -1,0 +1,87 @@
+name: Stock M08 opt-out acceptance
+
+# Research branch only. Reuse the reviewed hosted Android harness; do not
+# replace normal CI, publish images or run the known opt-in failure again.
+on:
+  push:
+    branches:
+      - research/m08-stock-acceptance
+    paths:
+      - '.github/workflows/m08-stock-acceptance.yaml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: m08-stock-acceptance
+  cancel-in-progress: false
+
+jobs:
+  m08-stock:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Checkout exact upstream stock source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: miguelangel-nubla/immich-optimizer
+          ref: '86eb5c58af651e0febb8e517b4d9404cbe8254ac'
+          path: stock
+          persist-credentials: false
+
+      - name: Verify stock source and inject test only
+        run: |
+          set -euo pipefail
+          test "$(git -C stock rev-parse HEAD)" = '86eb5c58af651e0febb8e517b4d9404cbe8254ac'
+          test -z "$(git -C stock status --porcelain)"
+          test ! -e stock/e2e/android_m08_stock_optout_test.go
+          cp e2e/android_m08_stock_optout_test.go stock/e2e/android_m08_stock_optout_test.go
+          git -C stock diff --exit-code HEAD
+          test "$(git -C stock status --porcelain)" = '?? e2e/android_m08_stock_optout_test.go'
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: 'stock/go.mod'
+          cache: false
+
+      - name: Check targeted test format and compile
+        working-directory: stock
+        run: |
+          test -z "$(gofmt -l e2e/android_m08_stock_optout_test.go)"
+          go vet -tags e2e ./e2e/
+
+      - name: Allow the emulator to use KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Install the emulator and a system image
+        run: |
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKMANAGER" --licenses >/dev/null || true
+          "$SDKMANAGER" "emulator" "platform-tools" "system-images;android-36;google_apis;x86_64" >/dev/null
+
+      - name: Build image
+        working-directory: stock
+        run: scripts/build-image.sh immich-optimizer:ci
+
+      - name: M08 stock opt-out native acceptance
+        working-directory: stock
+        run: |
+          set -euo pipefail
+          log="$(mktemp)"
+          trap 'rm -f "$log"' EXIT
+          E2E_ANDROID=1 scripts/e2e-test.sh immich-optimizer:ci -v -run '^TestAndroidM08StockRemoteDeletionDisabled$' | tee "$log"
+          grep -E '^--- PASS: TestAndroidM08StockRemoteDeletionDisabled \([0-9.]+s\)$' "$log"
+          grep -F 'M08 stock opt-out: redundant restored copy deleted without removing local original; active backup retained' "$log"
+
+      - name: Emulator log
+        if: failure()
+        run: tail -n 100 "${TMPDIR:-/tmp}"/io-android/emulator.log || true
