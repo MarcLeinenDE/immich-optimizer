@@ -33,16 +33,44 @@ func TestAndroidM08RemoteDeletionDisabled(t *testing.T) {
 	})
 	originalPath := matrixPhotoPath(t, p, "photo.jpg")
 	controlPath := matrixPhotoPath(t, p, "plain.jpg")
+	originalSum := old.Checksum
+	originalHex := fileSHA1(t, filepath.Join(mediaDir, "photo.jpg"))
+	originalID := p.queryInt("select cast(id as integer) from local_asset_entity where checksum='" + originalSum + "'")
+	if originalID <= 0 {
+		t.Fatal("M08: original MediaStore ID missing")
+	}
+	controlHex := fileSHA1(t, filepath.Join(mediaDir, "plain.jpg"))
+	controlID := p.queryInt("select cast(id as integer) from local_asset_entity where checksum='" + control.Checksum + "'")
+	if controlID <= 0 || controlID == originalID {
+		t.Fatal("M08 opt-out: invalid independent control MediaStore ID")
+	}
 	// Grant MediaStore authority, but keep the native remote-delete setting
 	// off. This isolates the setting from lack of OS permission.
 	p.shell("cmd appops set " + immichApp + " MANAGE_MEDIA allow")
 	assertOptOut := func() {
 		t.Helper()
+		if !strings.Contains(p.shell("cmd appops get " + immichApp + " MANAGE_MEDIA"), "MANAGE_MEDIA: allow") {
+			t.Fatal("M08 opt-out: MediaStore permission not granted")
+		}
 		if p.queryInt("select count(*) from store_entity where id=137 and int_value=1") != 0 {
 			t.Fatal("M08 opt-out: remote deletion must remain disabled")
 		}
 	}
-	assertOptOut()
+	assertFile := func(stage, path, wantHex string, id int) {
+		t.Helper()
+		fields := strings.Fields(p.shell("sha1sum " + path + " 2>/dev/null || true"))
+		media := strings.TrimSpace(p.shell(fmt.Sprintf("content query --uri content://media/external/images/media/%d --projection _id:is_trashed:_data 2>&1 || true", id)))
+		if len(fields) == 0 || fields[0] != wantHex || !strings.Contains(media, "is_trashed=0") {
+			t.Fatalf("M08 opt-out %s: local fixture not preserved; media=%s, hash=%v", stage, media, fields)
+		}
+	}
+	assertOriginal := func(stage string) {
+		t.Helper()
+		assertOptOut()
+		assertFile(stage, originalPath, originalHex, originalID)
+		assertFile(stage, controlPath, controlHex, controlID)
+	}
+	assertOriginal("baseline")
 	// Deliver a genuine unrelated server trash and restore; the local
 	// file must survive with the setting off, despite OS permission.
 	retirementDelete(t, u, control.ID, false)
@@ -50,14 +78,12 @@ func TestAndroidM08RemoteDeletionDisabled(t *testing.T) {
 		return matrixRemoteRow(p, control.ID, "is not null") == 1
 	})
 	p.restart()
-	if !matrixPresent(p, controlPath) || !matrixPresent(p, originalPath) {
-		t.Fatal("M08 opt-out: unrelated server trash removed local media")
-	}
+	assertOriginal("control trash and restart")
 	retirementRestore(t, u, control.ID)
 	eventuallyRestarting(t, p, 2*time.Minute, "control restored", func() bool {
 		return matrixRemoteRow(p, control.ID, "is null") == 1
 	})
-	assertOptOut()
+	assertOriginal("control restored")
 
 	// Only the target photo is converted; use the existing Library harness.
 	// The experimental retirement stream is explicitly disabled.
@@ -74,29 +100,10 @@ func TestAndroidM08RemoteDeletionDisabled(t *testing.T) {
 		return matrixRemoteRow(p, old.ID, "is not null") == 1 && matrixRemoteRow(p, next, "is null") == 1 &&
 			p.queryInt(sqlHidden+" and deleted_at is null") == 1
 	})
-	if !matrixPresent(p, originalPath) || !matrixPresent(p, controlPath) {
-		t.Fatal("technical retirement deleted local media")
-	}
 	// M08: an explicit restore/retrash of the redundant physical
 	// copy must not remove the phone's media while the verified
 	// replacement remains active. Check actual bytes and MediaStore,
 	// not just receipt of a rewritten sync event.
-	originalSum := old.Checksum
-	originalHex := fileSHA1(t, filepath.Join(mediaDir, "photo.jpg"))
-	originalID := p.queryInt("select cast(id as integer) from local_asset_entity where checksum='" + originalSum + "'")
-	if originalID <= 0 {
-		t.Fatal("M08: original MediaStore ID missing")
-	}
-	assertOriginal := func(stage string) {
-		t.Helper()
-		assertOptOut()
-		fields := strings.Fields(p.shell("sha1sum " + originalPath + " 2>/dev/null || true"))
-		media := strings.TrimSpace(p.shell(fmt.Sprintf("content query --uri content://media/external/images/media/%d --projection _id:is_trashed:_data 2>&1 || true", originalID)))
-		if len(fields) == 0 || fields[0] != originalHex || !strings.Contains(media, "is_trashed=0") || !matrixPresent(p, controlPath) {
-			t.Fatalf("M08 %s: original or control not preserved; media=%s, hash=%v", stage, media, fields)
-		}
-		t.Logf("M08 %s: original hash and active MediaStore ID preserved: %s", stage, media)
-	}
 	assertOriginal("initial retirement")
 	retirementRestore(t, u, old.ID)
 	eventuallyRestarting(t, p, 2*time.Minute, "restored old copy and replacement active", func() bool {
@@ -115,8 +122,8 @@ func TestAndroidM08RemoteDeletionDisabled(t *testing.T) {
 	// row still trashed, rather than purging it immediately.
 	p.restart()
 	for i := 0; i < 10; i++ {
-		assertOriginal("restart with redundant copy in trash")
 		time.Sleep(time.Second)
+		assertOriginal("restart with redundant copy in trash")
 	}
 	retirementDelete(t, u, old.ID, true)
 	eventuallyRestarting(t, p, 2*time.Minute, "retired old row removed", func() bool {
@@ -124,9 +131,10 @@ func TestAndroidM08RemoteDeletionDisabled(t *testing.T) {
 			matrixRemoteRow(p, next, "is null") == 1 &&
 			p.queryInt(sqlHidden+" and deleted_at is null and checksum='"+originalSum+"'") == 1
 	})
-	assertOriginal("purge of redundant copy")
+	p.restart()
+	assertOriginal("purge of redundant copy and restart")
 	if u.asset(t, next).IsTrashed || p.queryInt(sqlNotBackedUp) != 0 {
 		t.Fatal("M08: active logical backup not preserved")
 	}
-	t.Log("M08: redundant restored copy deleted without removing local original; active backup retained")
+	t.Log("M08 opt-out: redundant restored copy deleted without removing local original; active backup retained")
 }
