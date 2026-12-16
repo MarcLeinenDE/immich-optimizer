@@ -72,6 +72,41 @@ trial() {
   fi
   printf '%s\n' "$before" | sha256sum -c -
 }
+# Bounded supplemental camera-photo check: source bytes stay untouched.
+# Camera EXIF is an indicator, not proof of an untouched camera original.
+# Never use normalized derivatives to count an original as eligible.
+if [[ "${1:-}" == --camera-only ]]; then
+  shift
+  [[ "$#" -eq 3 ]]
+  screened=0
+  not_camera=0
+  for name in "$@"; do
+    [[ "$name" =~ ^[a-z0-9-]+$ ]]
+    src="/fixtures/$name.jpg"
+    [[ -f "$src" ]]
+    before=$(sha256sum "$src")
+    geometry=$(dims "$src")
+    IFS=x read -r sw sh <<< "$geometry"
+    [[ "$sw" =~ ^[0-9]+$ && "$sh" =~ ^[0-9]+$ ]]
+    # Require explicit capture metadata and at least 6 MP for the normal
+    # camera cohort. No assumption that the public files are unedited.
+    meta=$(exiftool -j -G1 -s -Make -Model -DateTimeOriginal -Software -FileType "$src")
+    if (( sw * sh >= 6000000 )) && printf '%s' "$meta" | jq -e '.[0] | .["File:FileType"]=="JPEG" and ([.["IFD0:Make"],.["IFD0:Model"],.["ExifIFD:DateTimeOriginal"]] | all(type=="string" and length>0))' >/dev/null; then
+      screened=$((screened+1))
+      echo "CAMERA_SCREEN case=$name geometry=$geometry capture_tags=present status=eligible_for_trial"
+      trial "$src" "$name-original" original
+    else
+      not_camera=$((not_camera+1))
+      echo "CAMERA_SCREEN case=$name geometry=$geometry status=insufficient_camera_evidence_or_resolution"
+    fi
+    printf '%s\n' "$before" | sha256sum -c -
+  done
+  (( screened + not_camera == 3 && original_pass + original_keep == screened ))
+  echo "CAMERA_Q80_SUMMARY screened=$screened excluded=$not_camera original_candidate=$original_pass original_keep=$original_keep derivatives=0"
+  if (( original_pass == 0 )); then echo 'CAMERA_Q80_QUALITY_OPEN no_original_candidate'; fi
+  exit 0
+fi
+[[ "$#" -eq 0 ]]
 for name in rocks book rainy-landscape; do
   src="/fixtures/$name.jpg"
   if [[ ! -f "$src" ]]; then
