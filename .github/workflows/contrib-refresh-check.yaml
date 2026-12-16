@@ -1,0 +1,69 @@
+name: Contribution refresh checks
+
+# Only this isolated research branch. No Docker, publication, secrets or
+# product changes in the candidate trees; each exact revision is checked out.
+on:
+  push:
+    branches:
+      - research/contrib-refresh-check
+    paths:
+      - '.github/workflows/contrib-refresh-check.yaml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: contrib-refresh-check
+  cancel-in-progress: false
+
+jobs:
+  go-checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout library candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: '3ce73ea489931d3c65655c1205beffe46bc2e794'
+          path: library
+          persist-credentials: false
+
+      - name: Checkout motion candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 'ded8552b20fb96b0cdcdf207f4f35e455cc004d3'
+          path: motion
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version-file: 'library/go.mod'
+          cache: false
+
+      - name: Library candidate Go checks
+        working-directory: library
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = '3ce73ea489931d3c65655c1205beffe46bc2e794'
+          test -z "$(git status --porcelain)"
+          test "$(go env GOVERSION)" = 'go1.26.12'
+          go mod verify
+          test -z "$(gofmt -l .)"
+          go vet ./...
+          go test -race -count=1 -v ./...
+          go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 ./...
+
+      - name: Motion candidate Go checks
+        if: success() || failure()
+        working-directory: motion
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = 'ded8552b20fb96b0cdcdf207f4f35e455cc004d3'
+          test -z "$(git status --porcelain)"
+          test "$(go env GOVERSION)" = 'go1.26.12'
+          go mod verify
+          test -z "$(gofmt -l .)"
+          go vet ./...
+          go test -race -count=1 -v ./...
+          go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 ./...
