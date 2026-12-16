@@ -53,6 +53,7 @@ jobs:
       - name: Check targeted test format and compile
         working-directory: stock
         run: |
+          gofmt -d e2e/android_m08_stock_optout_test.go
           test -z "$(gofmt -l e2e/android_m08_stock_optout_test.go)"
           go vet -tags e2e ./e2e/
 

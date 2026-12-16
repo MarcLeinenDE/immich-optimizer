@@ -23,7 +23,7 @@ func TestAndroidM08StockRemoteDeletionDisabled(t *testing.T) {
 	control := u.add(t, "plain.jpg", nil)
 	dir := sharedDir(t)
 	name, proxy := startOptimizer(t, map[string]string{
-		"IO_MODE": "proxy",
+		"IO_MODE":                  "proxy",
 		"IO_PROXY_CONVERT_UPLOADS": "false",
 	}, true, dir+":/undone")
 	p := setUpPhone(t, proxy, u, []string{"photo.jpg", "plain.jpg"})
