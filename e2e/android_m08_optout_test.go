@@ -49,7 +49,7 @@ func TestAndroidM08RemoteDeletionDisabled(t *testing.T) {
 	p.shell("cmd appops set " + immichApp + " MANAGE_MEDIA allow")
 	assertOptOut := func() {
 		t.Helper()
-		if !strings.Contains(p.shell("cmd appops get " + immichApp + " MANAGE_MEDIA"), "MANAGE_MEDIA: allow") {
+		if !strings.Contains(p.shell("cmd appops get "+immichApp+" MANAGE_MEDIA"), "MANAGE_MEDIA: allow") {
 			t.Fatal("M08 opt-out: MediaStore permission not granted")
 		}
 		if p.queryInt("select count(*) from store_entity where id=137 and int_value=1") != 0 {
