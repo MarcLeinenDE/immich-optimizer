@@ -1,0 +1,76 @@
+name: Targeted M08 opt-out acceptance
+
+# Research branch only. Reuse the reviewed hosted Android harness; do not
+# replace normal CI, publish images or run the known opt-in failure again.
+on:
+  push:
+    branches:
+      - research/m08-opt-out-acceptance
+    paths:
+      - '.github/workflows/m08-optout-acceptance.yaml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: m08-optout-acceptance
+  cancel-in-progress: false
+
+jobs:
+  m08-optout:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: 'go.mod'
+          cache: false
+
+      - name: Check targeted test format and compile
+        run: |
+          test -z "$(gofmt -l e2e/android_m08_optout_test.go)"
+          go vet -tags e2e ./e2e/
+
+      - name: Allow the emulator to use KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Install the emulator and a system image
+        run: |
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKMANAGER" --licenses >/dev/null || true
+          "$SDKMANAGER" "emulator" "platform-tools" "system-images;android-36;google_apis;x86_64" >/dev/null
+
+      - name: Build image
+        run: scripts/build-image.sh immich-optimizer:ci
+
+      - name: M08 opt-out native acceptance
+        run: |
+          set -euo pipefail
+          log="$(mktemp)"
+          trap 'rm -f "$log"' EXIT
+          E2E_ANDROID=1 scripts/e2e-test.sh immich-optimizer:ci -v -run '^TestAndroidM08RemoteDeletionDisabled
+
+      - name: Emulator log
+        if: failure()
+        run: tail -n 100 "${TMPDIR:-/tmp}/io-android/emulator.log" || true
+ | tee "$log"
+          grep -E '^--- PASS: TestAndroidM08RemoteDeletionDisabled \([0-9.]+s\)
+
+      - name: Emulator log
+        if: failure()
+        run: tail -n 100 "${TMPDIR:-/tmp}/io-android/emulator.log" || true
+ "$log"
+          grep -F 'M08 opt-out: redundant restored copy deleted without removing local original; active backup retained' "$log"
+
+      - name: Emulator log
+        if: failure()
+        run: tail -n 100 "${TMPDIR:-/tmp}/io-android/emulator.log" || true
