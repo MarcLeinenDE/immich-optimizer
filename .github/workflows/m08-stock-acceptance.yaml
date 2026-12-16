@@ -69,9 +69,18 @@ jobs:
           yes | "$SDKMANAGER" --licenses >/dev/null || true
           "$SDKMANAGER" "emulator" "platform-tools" "system-images;android-36;google_apis;x86_64" >/dev/null
 
-      - name: Build image
-        working-directory: stock
-        run: scripts/build-image.sh immich-optimizer:ci
+      # Official upstream AMD64 image digest from successful publish job
+      # 153065697805. The upstream E2E script still builds and mounts its
+      # exact checked-out binary and profiles; only the tool image is reused.
+      - name: Pull and verify published upstream image
+        run: |
+          set -euo pipefail
+          image='ghcr.io/miguelangel-nubla/immich-optimizer@sha256:c6150eeee9c6d7f10d0a603224949611f0c46fe3f276772a6beb2c6e35ec9764'
+          docker pull --platform linux/amd64 "$image"
+          test "$(docker image inspect --format '{{.Architecture}}' "$image")" = amd64
+          test "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image")" = '86eb5c58af651e0febb8e517b4d9404cbe8254ac'
+          docker image inspect --format '{{json .RepoDigests}}' "$image"
+          docker tag "$image" immich-optimizer:ci
 
       - name: M08 stock opt-out native acceptance
         working-directory: stock
