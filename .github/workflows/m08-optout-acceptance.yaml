@@ -57,20 +57,10 @@ jobs:
           set -euo pipefail
           log="$(mktemp)"
           trap 'rm -f "$log"' EXIT
-          E2E_ANDROID=1 scripts/e2e-test.sh immich-optimizer:ci -v -run '^TestAndroidM08RemoteDeletionDisabled
-
-      - name: Emulator log
-        if: failure()
-        run: tail -n 100 "${TMPDIR:-/tmp}/io-android/emulator.log" || true
- | tee "$log"
-          grep -E '^--- PASS: TestAndroidM08RemoteDeletionDisabled \([0-9.]+s\)
-
-      - name: Emulator log
-        if: failure()
-        run: tail -n 100 "${TMPDIR:-/tmp}/io-android/emulator.log" || true
- "$log"
+          E2E_ANDROID=1 scripts/e2e-test.sh immich-optimizer:ci -v -run '^TestAndroidM08RemoteDeletionDisabled$' | tee "$log"
+          grep -E '^--- PASS: TestAndroidM08RemoteDeletionDisabled \([0-9.]+s\)$' "$log"
           grep -F 'M08 opt-out: redundant restored copy deleted without removing local original; active backup retained' "$log"
 
       - name: Emulator log
         if: failure()
-        run: tail -n 100 "${TMPDIR:-/tmp}/io-android/emulator.log" || true
+        run: tail -n 100 "${TMPDIR:-/tmp}"/io-android/emulator.log || true
