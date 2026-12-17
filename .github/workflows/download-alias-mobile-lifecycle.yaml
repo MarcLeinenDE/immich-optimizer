@@ -1,0 +1,42 @@
+name: Download alias mobile lifecycle contract
+
+on:
+  push:
+    branches:
+      - research/download-alias-mobile-lifecycle
+    paths:
+      - '.github/workflows/download-alias-mobile-lifecycle.yaml'
+      - 'research/downloadalias/sync_lifecycle_contract_test.py'
+      - 'research/downloadalias/SYNC_BOUNDARY.md'
+
+permissions:
+  contents: read
+
+jobs:
+  source-contract:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout research harness
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Checkout exact official app source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: immich-app/immich
+          ref: b6b4b80df113656bfa4872cab31c7319e89438a9
+          path: immich-stock
+          persist-credentials: false
+          sparse-checkout: |
+            mobile/lib/infrastructure/repositories/backup.repository.dart
+            mobile/lib/infrastructure/repositories/local_asset.repository.dart
+            mobile/lib/infrastructure/repositories/sync_stream.repository.dart
+            mobile/lib/domain/services/sync_stream.service.dart
+          sparse-checkout-cone-mode: false
+      - name: Verify pinned source and SQLite contract
+        run: |
+          set -euo pipefail
+          test "$(git -C immich-stock rev-parse HEAD)" = 'b6b4b80df113656bfa4872cab31c7319e89438a9'
+          test -z "$(git -C immich-stock status --porcelain)"
+          python3 research/downloadalias/sync_lifecycle_contract_test.py --immich-source immich-stock

@@ -162,3 +162,5 @@ Retention stays bounded and non-destructive; existing metadata is not pruned.
 See [SYNC_BOUNDARY.md](SYNC_BOUNDARY.md) for the pinned official app source
 contract and real reuse/incremental sync characterization. No extra C asset
 projection has been enabled; backup matching and cleanup share checksums.
+
+The mobile lifecycle source-contract test is independent of the optimizer E2E. It exercises official backup SQL and the relevant cleanup/trash-selection predicates without modifying the app or any media.

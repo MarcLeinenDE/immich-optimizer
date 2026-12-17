@@ -52,3 +52,48 @@ but no C remote checksum; native C bulk check still accepts. ACK the real
 stream. After a later explicit Keep upload creates C, incremental sync
 supplies its actual native ID and checksum, not a synthetic alias. This
 is a headless protocol test, not Android/iOS database or cleanup execution.
+
+## Additional native lifecycle constraint (source characterization)
+
+The [official stream service, lines 207-226](https://github.com/immich-app/immich/blob/b6b4b80df113656bfa4872cab31c7319e89438a9/mobile/lib/domain/services/sync_stream.service.dart#L207-L226)
+applies remote trash and deletion events to local Android media when
+manageLocalMediaAndroid is enabled. For deletion it calls the local-media
+handler BEFORE deleting the remote database row. The
+[handler, lines 507-560](https://github.com/immich-app/immich/blob/b6b4b80df113656bfa4872cab31c7319e89438a9/mobile/lib/domain/services/sync_stream.service.dart#L507-L560)
+checks MANAGE_MEDIA permission and selects local files from selected backup
+albums via [getAssetsFromBackupAlbums, lines 122-159](https://github.com/immich-app/immich/blob/b6b4b80df113656bfa4872cab31c7319e89438a9/mobile/lib/infrastructure/repositories/local_asset.repository.dart#L122-L159).
+Selection joins the local and remote checksums and the given remote ID;
+it does not distinguish an optimizer-generated hidden identity from an
+ordinary asset. The selected files are passed to deleteAll (moving to
+local trash). Android permission/setting and album selection are required;
+this is not a claim that every device performs deletion.
+
+Consequently, a synthetic AssetDeleteV1 used merely to withdraw a C alias
+after hint invalidation, key loss, configuration change or native C creation
+can have an unintended local-media effect. Actual user-directed native
+asset deletion is a different event. A false trash flag also participates
+in that handler. Favoriting a hidden row protects cleanup only with the
+keepFavorites option. The official backup count uses COUNT(*) over a join:
+a later real C coexisting with synthetic C can duplicate counts.
+
+The existing A ID transformation is one-to-one (RFC UUID variant 8..b to
+c..f), and stock reverse routing/JSON filtering/EXIF/iCloud/websocket logic
+assumes one alias. A second reserved variant range could support a fixed
+additional slot, but would not solve revocation, multiple downloads, native
+C collision, or media-management semantics. Arbitrary digest-derived IDs
+also need a durable reverse map and reliable retirement after restart.
+Do not enable any new hidden C slot merely on that basis. Do not misuse
+partner-delete events or fabricate a checksum/trash state to avoid the
+native handler. A signed relation would establish provenance, not solve
+this client semantics boundary.
+
+The new source-contract test checks exact pinned Dart source predicates and
+executes the original backup count SQL against SQLite; cleanup and local
+trash selection are equivalent minimal SQL fixtures. No actual app, Drift
+DB, Android permission, or OS media deletion is executed. This is a concrete
+constraint on an all-settings-compatible stock C projection, not a proof
+that every possible stock-compatible approach is impossible. Keep native
+reuse separate, default off and functional without a fork; document a
+potential optional client distinction between verified derivative backup
+recognition and alias withdrawal versus real asset deletion. Do not start
+the app fork here.
