@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha1"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -131,6 +132,27 @@ tasks:
 	if !ok||candidate.Asset.ID!=a.ID||!candidate.Proof(bd,cd){t.Fatal("recovered candidate proof failed")}
 	if len(u.live(t))!=countBefore||!reflect.DeepEqual(before,u.marker(t,a.ID)){t.Fatal("recovery altered native assets")}
 	t.Log("empty local index restored from native metadata for 36 assets; exact independent byte proof passed")
+	// A genuine native duplicate response is not a persistent mobile
+	// checksum mapping. Characterize the official sync protocol before
+	// considering any extra hidden entry or cleanup eligibility.
+	aHash:=sha1.Sum(jpeg)
+	a64,b64,c64:=base64.StdEncoding.EncodeToString(aHash[:]),base64.StdEncoding.EncodeToString(bHash[:]),base64.StdEncoding.EncodeToString(cHash[:])
+	lines:=syncThrough(t,u,reuse)
+	originalAlias,stored,downloadMetadata:=false,false,false
+	for _,l:=range lines{
+		if l.Type=="AssetV2"&&l.Data["ownerId"]==u.id{
+			if l.Data["checksum"]==c64{t.Fatal("unapproved C projection")}
+			if l.Data["checksum"]==a64&&l.Data["visibility"]=="hidden"&&l.Data["deletedAt"]==nil{originalAlias=true}
+			if l.Data["checksum"]==b64&&l.Data["id"]==a.ID&&l.Data["visibility"]=="timeline"&&l.Data["deletedAt"]==nil{stored=true}
+		}
+		if l.Type=="AssetMetadataV1"&&l.Data["assetId"]==a.ID&&l.Data["key"]=="immich-optimizer-download-"+cd.SHA256{downloadMetadata=true}
+	}
+	if !originalAlias||!stored||!downloadMetadata{t.Fatalf("stock A/B and download hint: %v %v %v",originalAlias,stored,downloadMetadata)}
+	ackAll(t,u,reuse,lines)
+	// No fabricated sync identity or native checksum match for C. The
+	// regular upload fallback is still allowed by Immich.
+	if !native.UploadMiss(ctx,hex.EncodeToString(cHash[:])){t.Fatal("C incorrectly reported as natively stored")}
+	t.Log("real reuse and metadata recovery preserve stock A/B sync identities; C has no persistent remote checksum match")
 	// A keep profile must not be overridden even with the experimental flag.
 	keepDir:=t.TempDir()
 	if err:=os.Chmod(keepDir,0755);err!=nil{t.Fatal(err)}
@@ -144,6 +166,19 @@ tasks:
 	if kept.OriginalMimeType!="image/png"||u.marker(t,id)!=nil||!bytes.Equal(c,get(immichURL,id)){t.Fatal("keep changed bytes or marker")}
 	logs,err=exec.Command("docker","logs",keepName).CombinedOutput();if err!=nil{t.Fatal(err)}
 	if strings.Contains(string(logs),"selected verified stored output"){t.Fatal("keep was overridden")}
+	// Once C is actually stored natively, incremental sync supplies its
+	// real identity. No optimizer-generated C alias is necessary.
+	lines=syncThrough(t,u,keep)
+	realC:=false
+	for _,l:=range lines{
+		if l.Type=="AssetV2"&&l.Data["ownerId"]==u.id&&l.Data["checksum"]==c64{
+			if l.Data["id"]!=id||l.Data["libraryId"]!=nil||l.Data["visibility"]!="timeline"||l.Data["deletedAt"]!=nil{t.Fatal("non-native C identity")}
+			realC=true
+		}
+	}
+	if !realC{t.Fatal("native C missing from incremental sync")}
+	ackAll(t,u,keep,lines)
+	t.Log("native Keep creates the real C identity in incremental sync; no fabricated alias")
 	t.Log("explicit opt-in preserves Keep")
 	t.Log("download alias reuse opt-in checks passed")
 }

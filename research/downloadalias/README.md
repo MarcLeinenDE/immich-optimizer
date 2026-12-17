@@ -156,3 +156,9 @@ metadata writes or ACKs occur. Run on a quiet library; pagination is not a
 snapshot. The recovered hints still require current authorization and actual
 byte proof. No public maintenance CLI or automatic refresh is implemented.
 Retention stays bounded and non-destructive; existing metadata is not pruned.
+
+## Sync compatibility boundary
+
+See [SYNC_BOUNDARY.md](SYNC_BOUNDARY.md) for the pinned official app source
+contract and real reuse/incremental sync characterization. No extra C asset
+projection has been enabled; backup matching and cleanup share checksums.
