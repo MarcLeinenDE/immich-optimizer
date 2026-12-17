@@ -95,3 +95,17 @@ markers, need explicit policy; matching config fingerprints are not proof
 that arbitrary commands have equivalent results. No result or marker is
 modified; the normal engine remains authoritative. The generic E2E includes
 an explicit PNG Keep policy with the same download task and exact byte proof.
+
+## Explicit experimental output reuse
+
+IO_RESEARCH_REUSE_DOWNLOADS=true (default off) permits selecting an existing
+verified B instead of different regular D, after the regular engine and the
+conservative assessment. This opt-in explicitly allows a different byte
+output, not a guarantee of equivalent arbitrary task behavior. Keep and
+changed configuration remain fallback. A separate copy of B is checked with
+the engine's normal checker and size check under its semaphore, then hashed
+again and the native preflight repeated. Native upload receives actual bytes
+and a truthful C->B reuse marker, with no synthetic response or old history.
+The original C and regular result remain until upload cleanup. No automatic
+retry after an uncertain native response. No new mobile sync alias, no
+client deletion authorization. Research limits and index scalability remain.

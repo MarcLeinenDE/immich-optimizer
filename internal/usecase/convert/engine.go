@@ -327,6 +327,32 @@ func (e *Engine) CheckOutput(ctx context.Context, in entity.ConvertInput, res *e
 	return e.cfg.Checker.Check(ctx, in.Path, res.DeliverPath)
 }
 
+// ValidateReusedOutput runs the same output checks under the same concurrency
+// and timeout policy. A rejected optional candidate is not a conversion
+// failure: the regular result remains available and no undone copy is made.
+func (e *Engine) ValidateReusedOutput(ctx context.Context, original, candidate string) error {
+	if e.cfg.Checker == nil {
+		return errors.New("no output checker configured")
+	}
+	if err := e.cfg.Audit.Check(); err != nil {
+		return err
+	}
+	select {
+	case e.sem <- struct{}{}:
+	case <-ctx.Done():
+		return canceled(ctx)
+	}
+	defer func(){ <-e.sem }()
+	if e.cfg.TaskTimeout > 0 {
+		var cancel context.CancelFunc
+		ctx,cancel=context.WithTimeoutCause(ctx,e.cfg.TaskTimeout,entity.ErrTaskTimeout)
+		defer cancel()
+	}
+	if err:=e.cfg.Checker.Check(ctx,original,candidate);err!=nil{return err}
+	if err:=e.cfg.Checker.CheckSize(ctx,original,candidate);err!=nil{return err}
+	return ctx.Err()
+}
+
 // SaveUndone records a failure that happened after conversion.
 func (e *Engine) SaveUndone(in entity.ConvertInput, f entity.Failure) (*entity.UndoneRecord, error) {
 	if f.At.IsZero() {

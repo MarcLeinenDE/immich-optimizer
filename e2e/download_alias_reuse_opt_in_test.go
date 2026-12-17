@@ -1,0 +1,90 @@
+//go:build e2e
+
+package e2e
+
+import (
+	"bytes"
+	"context"
+	"io"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+)
+
+// Deliberately different quality settings in one user-defined task provide
+// a stable B smaller than D. These are fixtures, not a required user profile.
+func TestDownloadAliasReuseOptIn(t *testing.T){
+	ctx,cancel:=context.WithTimeout(context.Background(),120*time.Second);defer cancel()
+	const profile = `downloads:
+- name: webp-to-png
+  command: 'vips copy "{{.src_folder}}/{{.name}}.{{.extension}}" "{{.dst_folder}}/{{.name}}.png"'
+  extensions: [webp]
+tasks:
+- name: image-output
+  command: |
+    case "{{.extension}}" in png) q=90 ;; *) q=40 ;; esac
+    vips copy "{{.src_folder}}/{{.name}}.{{.extension}}" "{{.dst_folder}}/{{.name}}.webp[Q=$q]"
+  extensions: [jpg, jpeg, png]
+- name: keep
+  command: ""
+  extensions: [webp]
+`
+	dir:=t.TempDir()
+	if err:=os.Chmod(dir,0755);err!=nil{t.Fatal(err)}
+	if err:=os.WriteFile(filepath.Join(dir,"tasks.yaml"),[]byte(profile),0644);err!=nil{t.Fatal(err)}
+	u,other:=newUser(t),newUser(t)
+	env:=map[string]string{"IO_MODE":"proxy","IO_TASKS_FILE":"/test-profile/tasks.yaml","IO_RESEARCH_DOWNLOAD_ALIASES":"true"}
+	_,proxy:=startOptimizer(t,env,true,dir+":/test-profile:ro",sharedDir(t)+":/undone")
+	status,out:=u.upload(t,proxy,filepath.Join(mediaDir,"photo.jpg"),"photo.jpg",nil)
+	if status!=http.StatusCreated{t.Fatalf("initial upload: %d %v",status,out)}
+	a:=u.waitReady(t,out["id"])
+	before:=u.marker(t,a.ID)
+	if a.OriginalMimeType!="image/webp"||before==nil{t.Fatal("expected converted source")}
+	get:=func(base,id string)[]byte{
+		t.Helper()
+		req,err:=http.NewRequestWithContext(ctx,http.MethodGet,base+"/api/assets/"+id+"/original?edited=false",nil);if err!=nil{t.Fatal(err)}
+		req.Header.Set(u.key[0],u.key[1])
+		resp,err:=httpc.Do(req);if err!=nil{t.Fatal(err)}
+		data,err:=io.ReadAll(io.LimitReader(resp.Body,1<<20));_ = resp.Body.Close()
+		if err!=nil||resp.StatusCode!=http.StatusOK||len(data)==0||len(data)>=1<<20{t.Fatal("download failed")}
+		return data
+	}
+	b,c:=get(immichURL,a.ID),get(proxy,a.ID)
+	if bytes.Equal(b,c)||!bytes.HasPrefix(c,[]byte{137,80,78,71,13,10,26,10}){t.Fatal("expected converted PNG")}
+	p:=filepath.Join(t.TempDir(),"download.png")
+	if err:=os.WriteFile(p,c,0600);err!=nil{t.Fatal(err)}
+	// First obtain ordinary D in an independent account. This is the control
+	// for actual output size, and cannot create a native C/B hit for u.
+	status,out=other.upload(t,proxy,p,"download.png",nil)
+	if status!=http.StatusCreated{t.Fatalf("control upload: %d %v",status,out)}
+	d:=other.waitReady(t,out["id"])
+	if d.OriginalMimeType!="image/webp"||d.Checksum==a.Checksum{t.Fatal("expected different regular output")}
+	env["IO_RESEARCH_REUSE_DOWNLOADS"]="true"
+	name,reuse:=startOptimizer(t,env,true,dir+":/test-profile:ro",sharedDir(t)+":/undone")
+	status,out=u.upload(t,reuse,p,"download.png",nil)
+	logs,err:=exec.Command("docker","logs",name).CombinedOutput();if err!=nil{t.Fatal(err)}
+	if status!=http.StatusOK||out["id"]!=a.ID||out["status"]!="duplicate"{t.Fatalf("reuse: %d %v; logs: %s",status,out,logs)}
+	if strings.Count(string(logs),"Research upload alias: selected verified stored output (explicit opt-in)")!=1{t.Fatal("reuse was not selected")}
+	if len(u.live(t))!=1||!reflect.DeepEqual(before,u.marker(t,a.ID))||!bytes.Equal(b,get(immichURL,a.ID)){t.Fatal("reuse changed original asset or history")}
+	t.Log("explicit opt-in returns native duplicate for actual B bytes; existing marker and asset unchanged")
+	// A keep profile must not be overridden even with the experimental flag.
+	keepDir:=t.TempDir()
+	if err:=os.Chmod(keepDir,0755);err!=nil{t.Fatal(err)}
+	keepProfile:=strings.Replace(profile,"extensions: [jpg, jpeg, png]","extensions: [jpg, jpeg]",1)+"\n- name: keep-png\n  command: \"\"\n  extensions: [png]\n"
+	if err:=os.WriteFile(filepath.Join(keepDir,"tasks.yaml"),[]byte(keepProfile),0644);err!=nil{t.Fatal(err)}
+	keepName,keep:=startOptimizer(t,env,true,keepDir+":/test-profile:ro",sharedDir(t)+":/undone")
+	status,out=u.upload(t,keep,p,"download.png",nil)
+	if status!=http.StatusCreated||out["id"]==a.ID||out["id"]==""{t.Fatalf("keep: %d %v",status,out)}
+	id:=out["id"]
+	kept:=u.waitReady(t,id)
+	if kept.OriginalMimeType!="image/png"||u.marker(t,id)!=nil||!bytes.Equal(c,get(immichURL,id)){t.Fatal("keep changed bytes or marker")}
+	logs,err=exec.Command("docker","logs",keepName).CombinedOutput();if err!=nil{t.Fatal(err)}
+	if strings.Contains(string(logs),"selected verified stored output"){t.Fatal("keep was overridden")}
+	t.Log("explicit opt-in preserves Keep")
+	t.Log("download alias reuse opt-in checks passed")
+}

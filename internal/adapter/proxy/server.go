@@ -61,6 +61,9 @@ type Config struct {
 	ResearchDownloadAliases bool
 	// ResearchUploadAliasShadow only records a proven candidate in logs.
 	ResearchUploadAliasShadow bool
+	// ResearchReuseDownloads explicitly permits a different verified existing
+	// output instead of the regular output. Disabled by default.
+	ResearchReuseDownloads bool
 	// Downloads are the tasks that convert an original on its way out, run
 	// by Processor. Without them downloads pass through untouched.
 	Downloads []entity.Task

@@ -39,10 +39,10 @@ func ordinaryAliasForm(path,boundary string)bool{
 	return seen["assetData"]&&seen["deviceAssetId"]&&seen["deviceId"]&&seen["fileCreatedAt"]&&seen["fileModifiedAt"]
 }
 
-// observeUploadAlias is strictly a shadow observation. It cannot change
-// the normal upload result, the stored asset or client sync state.
+// observeUploadAlias assesses the candidate after regular conversion. Only
+// explicit experimental opt-in allows replacing the outgoing result.
 func (s *Server) observeUploadAlias(ctx context.Context,spec jobSpec,boundary string,targets []*targetPart){
-	if !s.cfg.ResearchUploadAliasShadow||s.cfg.Processor==nil||len(s.cfg.Downloads)==0||s.cfg.PassDownloads||
+	if (!s.cfg.ResearchUploadAliasShadow&&!s.cfg.ResearchReuseDownloads)||s.cfg.Processor==nil||len(s.cfg.Downloads)==0||s.cfg.PassDownloads||
 		len(targets)!=1||spec.method!=http.MethodPost||spec.url.Path!="/api/assets"||spec.url.RawQuery!=""{return}
 	t:=targets[0]
 	ext:=filepath.Ext(t.fileName)
@@ -96,8 +96,8 @@ func (s *Server) observeUploadAlias(ctx context.Context,spec jobSpec,boundary st
 	if !ok||current!=c||probe.Err()!=nil||!n.ReusePreflight(probe,c){return}
 	// Deliberately no IDs, filenames, hashes or credentials in this log.
 	s.logger.Printf("Research upload alias: exact derivative proof (shadow only)")
-	// The ordinary engine already completed. Do not select or deliver a
-	// replacement here. Assess actual bytes and current conversion policy.
+	// The ordinary engine already completed. Assess actual bytes and current
+	// conversion policy before considering any optional substitution.
 	assessment:=reuseFallback
 	if t.res!=nil&&t.res.Outcome==entity.OutcomeOptimized&&t.res.Checked{
 		source,err:=immich.GetMarker(probe,s.client,s.cfg.UpstreamURL.String(),auth,c.Asset.ID)
@@ -110,4 +110,6 @@ func (s *Server) observeUploadAlias(ctx context.Context,spec jobSpec,boundary st
 		}
 	}
 	s.logger.Printf("Research upload alias policy: %s (shadow only)",assessment)
+	if !s.cfg.ResearchReuseDownloads||assessment!=reuseNeedsPolicy{return}
+	s.tryReuseDownload(probe,n,idx,c,b,src,t,limit)
 }
