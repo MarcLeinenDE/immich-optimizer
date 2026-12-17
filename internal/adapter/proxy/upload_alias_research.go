@@ -44,8 +44,8 @@ func (s *Server) observeUploadAlias(ctx context.Context,spec jobSpec,boundary st
 	if !s.cfg.ResearchUploadAliasShadow||s.cfg.Processor==nil||len(s.cfg.Downloads)==0||s.cfg.PassDownloads||
 		len(targets)!=1||spec.method!=http.MethodPost||spec.url.Path!="/api/assets"||spec.url.RawQuery!=""{return}
 	t:=targets[0]
-	ext:=strings.ToLower(filepath.Ext(t.fileName))
-	if ext!=".jpg"&&ext!=".jpeg"{return}
+	ext:=filepath.Ext(t.fileName)
+	if !downloadalias.SafeExtension(ext){return}
 	auth,ok:=researchAliasAuth(spec.header);if !ok{return}
 	const limit int64=128<<20
 	st,err:=os.Stat(t.srcPath);if err!=nil||!st.Mode().IsRegular()||st.Size()<=0||st.Size()>limit{return}
@@ -68,20 +68,23 @@ func (s *Server) observeUploadAlias(ctx context.Context,spec jobSpec,boundary st
 	defer resp.Body.Close()
 	if resp.StatusCode!=http.StatusOK{return}
 	dir,err:=os.MkdirTemp("","io-alias-proof-*");if err!=nil{return};defer os.RemoveAll(dir)
-	src:=filepath.Join(dir,"original.jxl")
+	// Native snapshot supplies the filename; active download tasks decide
+	// eligibility, not a hardcoded codec or private profile.
+	sourceExt:=filepath.Ext(c.Asset.Name)
+	if !downloadalias.SafeExtension(sourceExt)||!s.downloadTask(c.Asset.Name){return}
+	src:=filepath.Join(dir,"original"+sourceExt)
 	if err:=spoolTo(src,io.LimitReader(resp.Body,limit+1));err!=nil{return}
 	in,err:=os.Open(src);if err!=nil{return}
 	b,err:=downloadalias.HashStream(in,limit);_ = in.Close();if err!=nil||b.SHA1!=c.Metadata.StoredSHA1{return}
 	// Use precisely the configured download tasks and the actual source
 	// spool, not a second unrelated download or claimed checksum.
-	// Keep the original file name as the task context: fetch it natively.
-	// The snapshot's checksum is rechecked through Lookup after conversion.
-	nameReq,err:=http.NewRequestWithContext(probe,http.MethodGet,"/api/assets/"+c.Asset.ID+"/original?edited=false",nil);if err!=nil{return}
-	nameReq.Header=auth.Clone()
-	name,ok:=s.assetName(nameReq,c.Asset.ID);if !ok||name.edited||!strings.EqualFold(filepath.Ext(name.name),".jxl"){return}
-	res,err:=s.convertDownload(entity.WithTaskInfo(probe,entity.TaskInfo{OriginalName:name.name,Source:entity.SourceDownload}),src)
+	// Use the freshly verified native name, not a possibly stale name cache.
+	res,err:=s.convertDownload(entity.WithTaskInfo(probe,entity.TaskInfo{OriginalName:c.Asset.Name,Source:entity.SourceDownload}),src)
 	if res!=nil&&res.Cleanup!=nil{defer res.Cleanup()}
 	if err!=nil||res==nil||res.ProcessedFilePath==""||res.ProcessedSize<=0{return}
+	resultExt:=filepath.Ext(res.ProcessedFilename)
+	if resultExt==""{resultExt=filepath.Ext(res.ProcessedFilePath)}
+	if !downloadalias.SafeExtension(resultExt)||!strings.EqualFold(resultExt,ext){return}
 	out,err:=os.Open(res.ProcessedFilePath);if err!=nil{return}
 	d,err:=downloadalias.HashStream(out,limit);_ = out.Close()
 	if err!=nil||!c.Proof(b,d)||probe.Err()!=nil{return}

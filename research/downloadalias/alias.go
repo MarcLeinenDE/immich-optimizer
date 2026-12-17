@@ -13,6 +13,8 @@ import (
 // by the adapter, never by client-supplied metadata or upload form fields.
 type Asset struct {
 	Owner, ID                   string
+	// Name and MIME are native snapshot fields, not metadata hints.
+	Name, MIME string
 	Stored                      [sha1.Size]byte
 	Active, OwnUpload, Ordinary bool
 }

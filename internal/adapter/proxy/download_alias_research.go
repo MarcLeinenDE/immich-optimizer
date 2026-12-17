@@ -18,8 +18,8 @@ import (
 // behavior. Only an ordinary authenticated full GET is in scope.
 func (s *Server) observeDownloadAlias(ctx context.Context, r *http.Request, storedPath, emittedPath, srcExt, outExt string) {
 	if !s.cfg.ResearchDownloadAliases || r.Method != http.MethodGet ||
-		r.Header.Get("Range") != "" || !strings.EqualFold(srcExt, ".jxl") ||
-		(!strings.EqualFold(outExt, ".jpg") && !strings.EqualFold(outExt, ".jpeg")) {
+		r.Header.Get("Range") != "" || !downloadalias.SafeExtension(srcExt) ||
+		!downloadalias.SafeExtension(outExt) {
 		return
 	}
 	id, _, ok := originalID(r)

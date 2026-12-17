@@ -13,6 +13,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"sync"
@@ -21,6 +22,35 @@ import (
 
 const prefix = "immich-optimizer-download-"
 const maxJSON = 4 << 20
+var safeExt = regexp.MustCompile(`^\.[A-Za-z0-9]{1,16}package downloadalias
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha1" // Immich file checksum, not authorization.
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"sync"
+	"time"
+)
+
+const prefix = "immich-optimizer-download-"
+const maxJSON = 4 << 20
+)
+
+// SafeExtension is only a spool-path safety check, not a codec allowlist.
+func SafeExtension(ext string) bool { return safeExt.MatchString(ext) }
+
 var uuid = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 var ErrIneligible = errors.New("ineligible or unverified download source")
 
@@ -64,6 +94,7 @@ type assetResponse struct {
 	Checksum string `json:"checksum"`
 	Type string `json:"type"`
 	MIME string `json:"originalMimeType"`
+	Name string `json:"originalFileName"`
 	Visibility string `json:"visibility"`
 	Trashed *bool `json:"isTrashed"`
 	Offline *bool `json:"isOffline"`
@@ -74,7 +105,7 @@ type assetResponse struct {
 func (a assetResponse) snapshot(owner string) (Asset,error) {
 	b,err:=base64.StdEncoding.DecodeString(a.Checksum)
 	if err!=nil || len(b)!=sha1.Size || !uuid.MatchString(a.ID) || a.Owner!=owner ||
-		string(a.Library)!="null" || a.Type!="IMAGE" || a.MIME!="image/jxl" ||
+		string(a.Library)!="null" || a.Type!="IMAGE" || !strings.HasPrefix(a.MIME,"image/") || !SafeExtension(filepath.Ext(a.Name)) ||
 		a.Visibility!="timeline" || a.Trashed==nil || *a.Trashed ||
 		a.Offline==nil || *a.Offline || a.Edited==nil || *a.Edited ||
 		(string(a.Live)!="null" && string(a.Live)!="\"\"") || string(a.Duration)!="null" {
@@ -82,7 +113,7 @@ func (a assetResponse) snapshot(owner string) (Asset,error) {
 	}
 	var sum [sha1.Size]byte
 	copy(sum[:],b)
-	out:=Asset{Owner:owner,ID:a.ID,Stored:sum,Active:true,OwnUpload:true,Ordinary:true}
+	out:=Asset{Owner:owner,ID:a.ID,Name:a.Name,MIME:a.MIME,Stored:sum,Active:true,OwnUpload:true,Ordinary:true}
 	if !out.eligible() {return Asset{},ErrIneligible}
 	return out,nil
 }

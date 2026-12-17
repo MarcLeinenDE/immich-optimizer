@@ -60,3 +60,15 @@ hash bound, nonblocking shared download slot. The proof uses the actual native
 B spool and configured download converter, and rechecks the candidate. A miss
 or error has no effect. Full per-upload scan is explicitly a small-library
 research strategy, not production design. No durable proof or backup authority.
+
+## Profile-neutral shadow observation
+
+The research hooks now use native image type/MIME and native original name,
+safe extensions and the active download task list, rather than a fixed JXL to
+JPEG pair. A fresh conversion must reproduce the uploaded bytes and its output
+extension must match the upload. A missing or changed download task causes a
+miss; actual output still follows the regular upload engine. The E2E suite
+adds a synthetic user-configurable WebP/PNG profile, not a required profile.
+This is observation only, not a guarantee of safe reuse for arbitrary tasks,
+video, RAW, motion or other complex images. The active upload policy, native
+C duplicate priority and reuse validation remain separate prerequisites.
