@@ -469,6 +469,7 @@ func (s *Server) prepareDownload(ctx context.Context, e *preparedDownload, r *ht
 			e.err = err
 			return
 		}
+		s.observeDownloadAlias(ctx, r, src, out, ext, outExt)
 		_ = os.Remove(src)
 		e.path = out
 		e.name = utils.TrimSuffixCaseInsensitive(name, ext) + outExt

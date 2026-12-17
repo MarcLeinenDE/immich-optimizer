@@ -72,8 +72,10 @@ type AppConfig struct {
 	// proxy passes uploads or downloads through.
 	ProxyConvertUploads   bool
 	ProxyConvertDownloads bool
-	ImmichURL             string
-	ImmichAPIKey          string
+	// ProxyDownloadReuse is off, observe or reuse; it never changes app sync.
+	ProxyDownloadReuse string
+	ImmichURL          string
+	ImmichAPIKey       string
 	// ImmichAPIKeys are all the keys given; ImmichAPIKey is the first one.
 	// Library mode works for each key's user.
 	ImmichAPIKeys    []string

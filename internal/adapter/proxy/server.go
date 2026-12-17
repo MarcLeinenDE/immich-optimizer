@@ -24,6 +24,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/miguelangel-nubla/immich-optimizer/internal/adapter/downloadalias"
 	"github.com/miguelangel-nubla/immich-optimizer/internal/adapter/httpclient"
 	"github.com/miguelangel-nubla/immich-optimizer/internal/audit"
 	"github.com/miguelangel-nubla/immich-optimizer/internal/domain/entity"
@@ -56,6 +57,16 @@ type Config struct {
 	// PassDownloads sends downloads as Immich makes them, whatever the
 	// Downloads tasks say.
 	PassDownloads bool
+	// ObserveDownloadAliases records exact compatible download observations.
+	// Disabled by default; never changes upload or sync responses.
+	ObserveDownloadAliases bool
+	// ObserveUploadAliases only records a proven candidate in logs.
+	ObserveUploadAliases bool
+	// ReuseDownloadAliases explicitly permits a different verified existing
+	// output instead of the regular output. Disabled by default.
+	ReuseDownloadAliases bool
+	// DownloadAliasIndexDir is a disposable local hint cache, not a database of truth.
+	DownloadAliasIndexDir string
 	// Downloads are the tasks that convert an original on its way out, run
 	// by Processor. Without them downloads pass through untouched.
 	Downloads []entity.Task
@@ -95,6 +106,7 @@ type Server struct {
 	names        nameCache
 	downloads    downloadCache
 	downloadSem  chan struct{}
+	aliasIndex   *downloadalias.DirectIndex
 
 	baseCtx    context.Context
 	cancelBase context.CancelCauseFunc
@@ -142,6 +154,9 @@ func NewServer(cfg Config, conv port.Converter, log *logger.Logger) *Server {
 		downloads:    downloadCache{base: baseCtx},
 		baseCtx:      baseCtx,
 		cancelBase:   cancel,
+	}
+	if (cfg.ObserveDownloadAliases || cfg.ObserveUploadAliases || cfg.ReuseDownloadAliases) && cfg.DownloadAliasIndexDir != "" {
+		s.aliasIndex = downloadalias.NewDirectIndex(cfg.DownloadAliasIndexDir)
 	}
 	s.server = &http.Server{
 		Addr:              cfg.BindAddr,

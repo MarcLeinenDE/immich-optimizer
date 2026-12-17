@@ -144,6 +144,8 @@ func printUsage(fs *flag.FlagSet) {
 			fmt.Fprintln(out, line)
 		}
 	}
+	fmt.Fprintln(out, "\n  download-alias-prune -help\n    \tExperimental local hint cache retention (preview by default)")
+	fmt.Fprintln(out, "\n  download-alias-recover -help\n    \tExperimental read-only native metadata recovery")
 	fmt.Fprintln(out, "\n  -version\n    \tShow the current version")
 	fmt.Fprintln(out, "  -healthcheck\n    \tCheck that the optimizer running with these settings answers, and exit (used by the Docker image)")
 }
@@ -296,6 +298,14 @@ func validateAppConfig(ac *entity.AppConfig) error {
 	runWatcher, _, err := parseModes(ac.Mode)
 	if err != nil {
 		return err
+	}
+
+	switch ac.ProxyDownloadReuse {
+	case "", "off":
+		ac.ProxyDownloadReuse = "off"
+	case "observe", "reuse":
+	default:
+		return fmt.Errorf("proxy_download_reuse (IO_PROXY_DOWNLOAD_REUSE) must be off, observe or reuse")
 	}
 
 	if ac.ImmichURL == "" {
@@ -557,6 +567,16 @@ func initTask(task *entity.Task) error {
 }
 
 func run(args []string) error {
+	if len(args) > 0 && args[0] == "download-alias-prune" {
+		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer cancel()
+		return runAliasPrune(ctx, args[1:], os.Stdout, flagOutput)
+	}
+	if len(args) > 0 && args[0] == "download-alias-recover" {
+		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer cancel()
+		return runAliasRecovery(ctx, args[1:], os.Stdout, flagOutput)
+	}
 	config, err := parseConfig(args)
 	if errors.Is(err, flag.ErrHelp) {
 		return nil
@@ -665,12 +685,16 @@ func run(args []string) error {
 
 	if runProxy {
 		proxyServer = proxy.NewServer(proxy.Config{
-			UpstreamURL:   parsedImmichURL,
-			BindAddr:      config.BindAddr,
-			PassUploads:   !config.ProxyConvertUploads,
-			PassDownloads: !config.ProxyConvertDownloads,
-			Downloads:     config.Tasks.Downloads,
-			Processor:     processorAdapter,
+			UpstreamURL:            parsedImmichURL,
+			BindAddr:               config.BindAddr,
+			PassUploads:            !config.ProxyConvertUploads,
+			PassDownloads:          !config.ProxyConvertDownloads,
+			ObserveDownloadAliases: config.ProxyDownloadReuse != "off",
+			ObserveUploadAliases:   config.ProxyDownloadReuse != "off",
+			ReuseDownloadAliases:   config.ProxyDownloadReuse == "reuse",
+			DownloadAliasIndexDir:  filepath.Join(config.UndoneDir, ".download-alias-index"),
+			Downloads:              config.Tasks.Downloads,
+			Processor:              processorAdapter,
 			// The same limits as for uploads.
 			DownloadTimeout:     config.TasksTimeout,
 			DownloadConcurrency: config.MaxConcurrentRequests,
