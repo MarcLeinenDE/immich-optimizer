@@ -225,7 +225,7 @@ func (i *Index) Rebuild(ctx context.Context,maxAssets,maxRecords int) error{
 				if json.Unmarshal(row.Value,&m)!=nil||!m.valid(row.Key)||m.StoredSHA1!=hex.EncodeToString(a.Stored[:]){continue}
 				c:=Candidate{a,m}
 				if old,ok:=entries[m.SHA256];ok&&(old.ambiguous||old.c!=c){
-					entries[m.SHA256]=indexEntry{ambiguous:true}
+					entries[m.SHA256]=indexEntry{c:old.c,ambiguous:true}
 				}else{entries[m.SHA256]=indexEntry{c:c}}
 			}
 		}

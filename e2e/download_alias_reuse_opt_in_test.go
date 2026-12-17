@@ -18,6 +18,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/miguelangel-nubla/immich-optimizer/research/downloadalias"
 )
 
 // Deliberately different quality settings in one user-defined task provide
@@ -113,6 +115,22 @@ tasks:
 	}
 	if !found{t.Fatal("actual reuse audit entry missing")}
 	t.Log("reuse audit records actual C and B hashes, sizes and native duplicate asset ID")
+	// Explicit maintenance rebuild into a completely empty local cache,
+	// with only the native records as source. No upload-triggered scan.
+	h:=http.Header{};h.Set(u.key[0],u.key[1])
+	native,err:=downloadalias.NewNative(immichURL,h,nil);if err!=nil{t.Fatal(err)}
+	recoveredDir:=t.TempDir()
+	recovered:=downloadalias.NewDirectIndex(recoveredDir)
+	if _,ok:=recovered.Lookup(ctx,native,bytes.NewReader(c),1<<20);ok{t.Fatal("empty cache hit")}
+	if report,err:=recovered.RestoreFromNative(ctx,native,32,128);err==nil||report.Hints!=0{t.Fatal("limited scan unexpectedly published")}
+	report,err:=recovered.RestoreFromNative(ctx,native,100,128)
+	if err!=nil||report.Hints!=1||report.Ambiguous!=0{t.Fatalf("native recovery: %+v %v",report,err)}
+	candidate,ok:=downloadalias.NewDirectIndex(recoveredDir).Lookup(ctx,native,bytes.NewReader(c),1<<20)
+	bd,err:=downloadalias.HashStream(bytes.NewReader(get(immichURL,a.ID)),1<<20);if err!=nil{t.Fatal(err)}
+	cd,err:=downloadalias.HashStream(bytes.NewReader(get(proxy,a.ID)),1<<20);if err!=nil{t.Fatal(err)}
+	if !ok||candidate.Asset.ID!=a.ID||!candidate.Proof(bd,cd){t.Fatal("recovered candidate proof failed")}
+	if len(u.live(t))!=countBefore||!reflect.DeepEqual(before,u.marker(t,a.ID)){t.Fatal("recovery altered native assets")}
+	t.Log("empty local index restored from native metadata for 36 assets; exact independent byte proof passed")
 	// A keep profile must not be overridden even with the experimental flag.
 	keepDir:=t.TempDir()
 	if err:=os.Chmod(keepDir,0755);err!=nil{t.Fatal(err)}

@@ -144,3 +144,15 @@ A separate real Immich E2E exceeds the previous 32-asset scan limit with
 existing entries and conflicts can still be recorded when full. Concurrent
 local writers may retry flock briefly (100ms); timeout or I/O errors remain
 cache misses, not an upload error or a global uniqueness guarantee.
+
+## Explicit native metadata recovery
+
+RestoreFromNative is a research maintenance API, not an upload path or a
+new HTTP endpoint. It takes an explicitly supplied caller Native client,
+asset and record limits, and uses the existing bounded scanner. A failed
+scan publishes nothing; a later local write failure may leave partial hints.
+Conflicts remain poisoned, existing entries are not deleted, no native
+metadata writes or ACKs occur. Run on a quiet library; pagination is not a
+snapshot. The recovered hints still require current authorization and actual
+byte proof. No public maintenance CLI or automatic refresh is implemented.
+Retention stays bounded and non-destructive; existing metadata is not pruned.

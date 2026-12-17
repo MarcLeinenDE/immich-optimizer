@@ -51,6 +51,10 @@ func readDirect(path string)(directRecord,error){
 // conflict poisons the hint rather than choosing an asset. No automatic
 // eviction of conflicts. Saturation is a cache miss, not an upload error.
 func (i *DirectIndex) Remember(ctx context.Context,c Candidate)error{
+	return i.remember(ctx,c,false)
+}
+
+func (i *DirectIndex) remember(ctx context.Context,c Candidate,ambiguous bool)error{
 	if ctx.Err()!=nil||!c.Asset.eligible()||!uuid.MatchString(c.Asset.ID)||!c.Metadata.valid(prefix+c.Metadata.SHA256)||c.Metadata.StoredSHA1!=hex.EncodeToString(c.Asset.Stored[:]){return ErrIneligible}
 	dir,path,ok:=i.location(c.Asset.Owner,c.Metadata.SHA256);if !ok{return ErrIneligible}
 	if err:=os.MkdirAll(dir,0700);err!=nil{return err}
@@ -71,7 +75,7 @@ func (i *DirectIndex) Remember(ctx context.Context,c Candidate)error{
 		}
 	}
 	defer syscall.Flock(int(lock.Fd()),syscall.LOCK_UN)
-	next:=directRecord{Owner:c.Asset.Owner,ID:c.Asset.ID,Metadata:c.Metadata}
+	next:=directRecord{Owner:c.Asset.Owner,ID:c.Asset.ID,Metadata:c.Metadata,Ambiguous:ambiguous}
 	old,err:=readDirect(path)
 	if err==nil{
 		if old.Owner!=next.Owner||old.Metadata.SHA256!=next.Metadata.SHA256{return ErrIneligible}
