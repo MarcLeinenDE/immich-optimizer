@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/miguelangel-nubla/immich-optimizer/internal/domain/entity"
+	"github.com/miguelangel-nubla/immich-optimizer/internal/adapter/immich"
 	"github.com/miguelangel-nubla/immich-optimizer/research/downloadalias"
 )
 
@@ -95,4 +96,18 @@ func (s *Server) observeUploadAlias(ctx context.Context,spec jobSpec,boundary st
 	if !ok||current!=c||probe.Err()!=nil||!n.ReusePreflight(probe,c){return}
 	// Deliberately no IDs, filenames, hashes or credentials in this log.
 	s.logger.Printf("Research upload alias: exact derivative proof (shadow only)")
+	// The ordinary engine already completed. Do not select or deliver a
+	// replacement here. Assess actual bytes and current conversion policy.
+	assessment:=reuseFallback
+	if t.res!=nil&&t.res.Outcome==entity.OutcomeOptimized&&t.res.Checked{
+		source,err:=immich.GetMarker(probe,s.client,s.cfg.UpstreamURL.String(),auth,c.Asset.ID)
+		if err==nil&&source!=nil{
+			f,err:=os.Open(t.res.DeliverPath)
+			if err==nil{
+				regular,err:=downloadalias.HashStream(f,limit);_ = f.Close()
+				if err==nil&&probe.Err()==nil{assessment=assessReuse(c,b,regular,source,t.res)}
+			}
+		}
+	}
+	s.logger.Printf("Research upload alias policy: %s (shadow only)",assessment)
 }

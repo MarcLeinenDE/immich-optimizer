@@ -146,8 +146,6 @@ func (s *Server) runJob(ctx context.Context, j *job, spec jobSpec) jobResult {
 		}
 	}
 
-	s.observeUploadAlias(ctx, spec, boundary, targets)
-
 	modTime := parseTime(fields["fileModifiedAt"])
 	for _, t := range targets {
 		in := entity.ConvertInput{
@@ -169,6 +167,9 @@ func (s *Server) runJob(ctx context.Context, j *job, spec jobSpec) jobResult {
 		}
 		t.res = res
 	}
+
+	// Research observation runs only after the actual regular conversion.
+	s.observeUploadAlias(ctx, spec, boundary, targets)
 
 	// Pass 2: build the outgoing multipart in the original part order.
 	outPath, contentType, err := s.buildOutgoing(spec.spoolPath, boundary, targets)

@@ -70,7 +70,35 @@ tasks:
 		return strings.Count(string(logs),"Research upload alias: exact derivative proof (shadow only)")
 	}
 	if count(name)!=1{t.Fatal("generic WebP/PNG shadow proof missing")}
+	logs,err:=exec.Command("docker","logs",name).CombinedOutput();if err!=nil{t.Fatal(err)}
+	if strings.Count(string(logs),"Research upload alias policy: ")!=1{t.Fatal("actual regular conversion not assessed")}
 	t.Log("user-defined WebP-to-PNG profile produced exact shadow proof")
+	// The download task remains identical, but the active upload policy
+	// explicitly keeps PNG. A valid derivative proof must not bypass Keep.
+	keepDir:=t.TempDir()
+	if err:=os.Chmod(keepDir,0755);err!=nil{t.Fatal(err)}
+	keepProfile:=strings.Replace(profile,"extensions: [jpg, jpeg, png]","extensions: [jpg, jpeg]",1)
+	keepProfile+= "\n- name: keep-png\n  command: \"\"\n  extensions: [png]\n"
+	if err:=os.WriteFile(filepath.Join(keepDir,"tasks.yaml"),[]byte(keepProfile),0644);err!=nil{t.Fatal(err)}
+	keepName,keepProxy:=startOptimizer(t,env,true,keepDir+":/test-profile:ro",sharedDir(t)+":/undone")
+	status,out=u.upload(t,keepProxy,p,"download.png",nil)
+	if status!=http.StatusCreated||out["id"]==a.ID||out["id"]==""{t.Fatalf("keep did not create actual C: %d %v",status,out)}
+	keepID:=out["id"]
+	kept:=u.waitReady(t,keepID)
+	if kept.OriginalMimeType!="image/png"||u.marker(t,keepID)!=nil{t.Fatal("keep policy altered")}
+	logs,err=exec.Command("docker","logs",keepName).CombinedOutput();if err!=nil{t.Fatal(err)}
+	if count(keepName)!=1||!strings.Contains(string(logs),"Research upload alias policy: regular output required (shadow only)"){t.Fatal("Keep was not respected by assessment")}
+	t.Log("exact derivative proof does not override active Keep policy")
+	// Remove only the newly created disposable C so other regression
+	// cases can still create an independent native C fixture.
+	must(t,u.key,http.MethodDelete,"/assets",map[string]any{"ids":[]string{keepID},"force":true},nil)
+	deadline:=time.Now().Add(20*time.Second)
+	h:=http.Header{};h.Set(u.key[0],u.key[1])
+	native,err:=downloadalias.NewNative(immichURL,h,nil);if err!=nil{t.Fatal(err)}
+	for !native.UploadMiss(ctx,d.SHA1){
+		if time.Now().After(deadline)||ctx.Err()!=nil{t.Fatal("keep fixture deletion did not settle")}
+		time.Sleep(200*time.Millisecond)
+	}
 	// The profile was switched to the stock profile. It has no WebP
 	// download task; the existing hint must not cause any proof.
 	env["IO_TASKS_FILE"]="/cfg/profile1/tasks.yaml"

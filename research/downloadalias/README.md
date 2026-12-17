@@ -83,3 +83,15 @@ API requires upload permission; malformed or unexpected responses fail closed.
 This does not change ordinary upload behavior or reserve an asset atomically.
 No claim is made that the stock regular upload path itself prioritizes C over
 its converted output. Active upload policy and safe delivery remain separate.
+
+## Active upload policy assessment
+
+Research observation now follows the actual regular conversion, before the
+outgoing multipart is built. Keep, failure and unchecked output cannot be
+replaced. Actual B and D digests/sizes, the original and new marker fields,
+output extension and active task/config identity are compared conservatively.
+Equal B/D bytes need no new mechanism. Different bytes, even with compatible
+markers, need explicit policy; matching config fingerprints are not proof
+that arbitrary commands have equivalent results. No result or marker is
+modified; the normal engine remains authoritative. The generic E2E includes
+an explicit PNG Keep policy with the same download task and exact byte proof.
