@@ -6,7 +6,7 @@ import (
 	"bytes"
 	"crypto/sha1"
 	"encoding/base64"
-	"image"
+	stdimage "image"
 	"image/jpeg"
 	"io"
 	"net/http"
@@ -143,7 +143,7 @@ func TestDownloadReimportBaseline(t *testing.T) {
 				t.Fatal(err)
 			}
 			r := img.Bounds()
-			crop := image.NewRGBA(image.Rect(0, 0, r.Dx()/2, r.Dy()/2))
+			crop := stdimage.NewRGBA(stdimage.Rect(0, 0, r.Dx()/2, r.Dy()/2))
 			for y := 0; y < crop.Bounds().Dy(); y++ {
 				for x := 0; x < crop.Bounds().Dx(); x++ {
 					crop.Set(x, y, img.At(r.Min.X+x, r.Min.Y+y))
