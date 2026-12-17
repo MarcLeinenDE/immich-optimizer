@@ -94,19 +94,9 @@ jobs:
           set -euo pipefail
           log="$(mktemp)"
           trap 'rm -f "$log"' EXIT
-          scripts/e2e-test.sh immich-optimizer:ci -v -run '^TestDownloadAlias(UploadShadow|GenericObservation) | tee "$log"
+          scripts/e2e-test.sh immich-optimizer:ci -v -run '^TestDownloadAlias(UploadShadow|GenericObservation)$' | tee "$log"
           grep -E '^--- PASS: TestDownloadAliasUploadShadow \([0-9.]+s\)$' "$log"
           grep -F 'download alias upload shadow checks passed' "$log"
-          grep -E '^--- PASS: TestDownloadAliasGenericObservation \([0-9.]+s\)
-          test "$(git diff --name-only HEAD | sort)" = "$(printf '%s\n' cmd/optimizer/main.go internal/adapter/proxy/download.go internal/adapter/proxy/server.go internal/adapter/proxy/multipart.go | sort)"
- | tee "$log"
-          grep -E '^--- PASS: TestDownloadAliasUploadShadow \([0-9.]+s\)$' "$log"
-          grep -F 'download alias upload shadow checks passed' "$log"
-          test "$(git diff --name-only HEAD | sort)" = "$(printf '%s\n' cmd/optimizer/main.go internal/adapter/proxy/download.go internal/adapter/proxy/server.go internal/adapter/proxy/multipart.go | sort)"
- "$log"
+          grep -E '^--- PASS: TestDownloadAliasGenericObservation \([0-9.]+s\)$' "$log"
           grep -F 'download alias generic observation checks passed' "$log"
-          test "$(git diff --name-only HEAD | sort)" = "$(printf '%s\n' cmd/optimizer/main.go internal/adapter/proxy/download.go internal/adapter/proxy/server.go internal/adapter/proxy/multipart.go | sort)"
- | tee "$log"
-          grep -E '^--- PASS: TestDownloadAliasUploadShadow \([0-9.]+s\)$' "$log"
-          grep -F 'download alias upload shadow checks passed' "$log"
           test "$(git diff --name-only HEAD | sort)" = "$(printf '%s\n' cmd/optimizer/main.go internal/adapter/proxy/download.go internal/adapter/proxy/server.go internal/adapter/proxy/multipart.go | sort)"
