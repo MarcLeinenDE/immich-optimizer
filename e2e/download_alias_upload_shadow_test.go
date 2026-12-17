@@ -23,7 +23,7 @@ func TestDownloadAliasUploadShadow(t *testing.T) {
 	cache:=sharedDir(t)+":/undone/.download-alias-index"
 	ctx,cancel:=context.WithTimeout(context.Background(),90*time.Second);defer cancel()
 	u,other:=newUser(t),newUser(t)
-	env:=map[string]string{"IO_MODE":"proxy","IO_TASKS_FILE":"/cfg/profile1/tasks.yaml","IO_RESEARCH_DOWNLOAD_ALIASES":"true"}
+	env:=map[string]string{"IO_MODE":"proxy","IO_TASKS_FILE":"/cfg/profile1/tasks.yaml","IO_PROXY_DOWNLOAD_REUSE":"observe"}
 	_,download:=startOptimizer(t,env,true,sharedDir(t)+":/undone",cache)
 	status,out:=u.upload(t,download,filepath.Join(mediaDir,"photo.jpg"),"photo.jpg",nil)
 	if status!=http.StatusCreated{t.Fatalf("initial upload: %d %v",status,out)}
@@ -40,7 +40,7 @@ func TestDownloadAliasUploadShadow(t *testing.T) {
 	if row.Value.SHA256!=d.SHA256{t.Fatal("download hook did not register")}
 	p:=filepath.Join(t.TempDir(),"download.jpg")
 	if err:=os.WriteFile(p,data,0600);err!=nil{t.Fatal(err)}
-	env["IO_RESEARCH_UPLOAD_ALIAS_SHADOW"]="true"
+	env["IO_PROXY_DOWNLOAD_REUSE"]="observe"
 	name,upload:=startOptimizer(t,env,true,sharedDir(t)+":/undone",cache)
 	count:=func()int{
 		t.Helper()
@@ -60,7 +60,7 @@ func TestDownloadAliasUploadShadow(t *testing.T) {
 	status,out=u.upload(t,upload,p,"download.jpg",map[string]string{"isFavorite":"true"})
 	if (status!=http.StatusOK&&status!=http.StatusCreated)||count()!=1{t.Fatalf("special form altered or proved: %d %v",status,out)}
 	// With feature disabled, no observation even for the same exact bytes.
-	delete(env,"IO_RESEARCH_UPLOAD_ALIAS_SHADOW")
+	delete(env,"IO_PROXY_DOWNLOAD_REUSE")
 	offName,off:=startOptimizer(t,env,true,sharedDir(t)+":/undone",cache)
 	status,out=u.upload(t,off,p,"download.jpg",nil)
 	if status!=http.StatusOK&&status!=http.StatusCreated{t.Fatalf("default upload: %d %v",status,out)}

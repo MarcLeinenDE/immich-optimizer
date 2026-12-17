@@ -299,6 +299,14 @@ func validateAppConfig(ac *entity.AppConfig) error {
 		return err
 	}
 
+	switch ac.ProxyDownloadReuse {
+	case "", "off":
+		ac.ProxyDownloadReuse="off"
+	case "observe","reuse":
+	default:
+		return fmt.Errorf("proxy_download_reuse (IO_PROXY_DOWNLOAD_REUSE) must be off, observe or reuse")
+	}
+
 	if ac.ImmichURL == "" {
 		return fmt.Errorf("immich_url (IO_IMMICH_URL) is required")
 	}
@@ -675,9 +683,9 @@ func run(args []string) error {
 			BindAddr:      config.BindAddr,
 			PassUploads:   !config.ProxyConvertUploads,
 			PassDownloads: !config.ProxyConvertDownloads,
-			ResearchDownloadAliases: os.Getenv("IO_RESEARCH_DOWNLOAD_ALIASES") == "true",
-			ResearchUploadAliasShadow: os.Getenv("IO_RESEARCH_UPLOAD_ALIAS_SHADOW") == "true",
-			ResearchReuseDownloads: os.Getenv("IO_RESEARCH_REUSE_DOWNLOADS") == "true",
+			ResearchDownloadAliases: config.ProxyDownloadReuse!="off",
+			ResearchUploadAliasShadow: config.ProxyDownloadReuse!="off",
+			ResearchReuseDownloads: config.ProxyDownloadReuse=="reuse",
 			ResearchAliasIndexDir: filepath.Join(config.UndoneDir,".download-alias-index"),
 			Downloads:     config.Tasks.Downloads,
 			Processor:     processorAdapter,

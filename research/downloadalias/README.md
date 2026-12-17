@@ -185,3 +185,16 @@ limits, cancellable context and output counts; an incomplete local write may
 leave partial untrusted hints. Existing hints/conflicts are not deleted.
 This command does not turn on reuse or enable mobile deletion. The research
 flags are unchanged; no production release or default behavior change.
+
+## Configured experimental mode
+
+The regular settings table now exposes `IO_PROXY_DOWNLOAD_REUSE` /
+`-proxy_download_reuse`, default `off`. `observe` records converted-download
+hints and checks eligible uploads without replacing the ordinary output.
+`reuse` also enables optional verified reuse. The three historical
+IO_RESEARCH_* switches are no longer read by the CLI. This is intentionally
+a single explicit mode; no implicit enablement from old flags or a profile.
+The existing pass-through flags and task/Keep/checker gates still apply.
+No new mobile checksum projection or local cleanup authorization. The mode
+uses the current shared undone volume for its disposable cache. The
+maintenance subcommand remains experimental until release review.

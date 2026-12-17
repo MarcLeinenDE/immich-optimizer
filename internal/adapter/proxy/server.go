@@ -155,7 +155,7 @@ func NewServer(cfg Config, conv port.Converter, log *logger.Logger) *Server {
 		baseCtx:      baseCtx,
 		cancelBase:   cancel,
 	}
-	if cfg.ResearchAliasIndexDir!="" {s.aliasIndex=downloadalias.NewDirectIndex(cfg.ResearchAliasIndexDir)}
+	if (cfg.ResearchDownloadAliases||cfg.ResearchUploadAliasShadow||cfg.ResearchReuseDownloads)&&cfg.ResearchAliasIndexDir!="" {s.aliasIndex=downloadalias.NewDirectIndex(cfg.ResearchAliasIndexDir)}
 	s.server = &http.Server{
 		Addr:              cfg.BindAddr,
 		Handler:           s,

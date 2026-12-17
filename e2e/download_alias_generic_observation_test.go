@@ -39,7 +39,7 @@ tasks:
 	if err:=os.WriteFile(filepath.Join(dir,"tasks.yaml"),[]byte(profile),0644);err!=nil{t.Fatal(err)}
 	if err:=os.Chmod(dir,0755);err!=nil{t.Fatal(err)}
 	u:=newUser(t)
-	env:=map[string]string{"IO_MODE":"proxy","IO_TASKS_FILE":"/test-profile/tasks.yaml","IO_RESEARCH_DOWNLOAD_ALIASES":"true"}
+	env:=map[string]string{"IO_MODE":"proxy","IO_TASKS_FILE":"/test-profile/tasks.yaml","IO_PROXY_DOWNLOAD_REUSE":"observe"}
 	_,download:=startOptimizer(t,env,true,dir+":/test-profile:ro",sharedDir(t)+":/undone",cache)
 	status,out:=u.upload(t,download,filepath.Join(mediaDir,"photo.jpg"),"photo.jpg",nil)
 	if status!=http.StatusCreated{t.Fatalf("initial upload: %d %v",status,out)}
@@ -62,7 +62,7 @@ tasks:
 	if row.Value.SHA256!=d.SHA256{t.Fatal("generic registration missing")}
 	p:=filepath.Join(t.TempDir(),"download.png")
 	if err:=os.WriteFile(p,c,0600);err!=nil{t.Fatal(err)}
-	env["IO_RESEARCH_UPLOAD_ALIAS_SHADOW"]="true"
+	env["IO_PROXY_DOWNLOAD_REUSE"]="observe"
 	name,upload:=startOptimizer(t,env,true,dir+":/test-profile:ro",sharedDir(t)+":/undone",cache)
 	status,out=u.upload(t,upload,p,"download.png",nil)
 	if status!=http.StatusOK&&status!=http.StatusCreated{t.Fatalf("regular reimport: %d %v",status,out)}

@@ -46,7 +46,7 @@ tasks:
 	if err:=os.Chmod(dir,0755);err!=nil{t.Fatal(err)}
 	if err:=os.WriteFile(filepath.Join(dir,"tasks.yaml"),[]byte(profile),0644);err!=nil{t.Fatal(err)}
 	u,other:=newUser(t),newUser(t)
-	env:=map[string]string{"IO_MODE":"proxy","IO_TASKS_FILE":"/test-profile/tasks.yaml","IO_RESEARCH_DOWNLOAD_ALIASES":"true"}
+	env:=map[string]string{"IO_MODE":"proxy","IO_TASKS_FILE":"/test-profile/tasks.yaml","IO_PROXY_DOWNLOAD_REUSE":"observe"}
 	_,proxy:=startOptimizer(t,env,true,dir+":/test-profile:ro",sharedDir(t)+":/undone",cache)
 	status,out:=u.upload(t,proxy,filepath.Join(mediaDir,"photo.jpg"),"photo.jpg",nil)
 	if status!=http.StatusCreated{t.Fatalf("initial upload: %d %v",status,out)}
@@ -87,7 +87,7 @@ tasks:
 		if code!=http.StatusCreated||result["id"]==""{t.Fatalf("scale fixture %d: %d %v",j,code,result)}
 	}
 	countBefore:=len(u.live(t));if countBefore!=36{t.Fatalf("expected 36 live assets, got %d",countBefore)}
-	env["IO_RESEARCH_REUSE_DOWNLOADS"]="true"
+	env["IO_PROXY_DOWNLOAD_REUSE"]="reuse"
 	name,reuse:=startOptimizer(t,env,true,dir+":/test-profile:ro",sharedDir(t)+":/undone",cache)
 	status,out=u.upload(t,reuse,p,"download.png",nil)
 	logs,err:=exec.Command("docker","logs",name).CombinedOutput();if err!=nil{t.Fatal(err)}
