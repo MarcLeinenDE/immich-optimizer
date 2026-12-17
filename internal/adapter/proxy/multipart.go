@@ -146,6 +146,8 @@ func (s *Server) runJob(ctx context.Context, j *job, spec jobSpec) jobResult {
 		}
 	}
 
+	s.observeUploadAlias(ctx, spec, boundary, targets)
+
 	modTime := parseTime(fields["fileModifiedAt"])
 	for _, t := range targets {
 		in := entity.ConvertInput{

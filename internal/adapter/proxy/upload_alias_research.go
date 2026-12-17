@@ -1,0 +1,93 @@
+package proxy
+
+import (
+	"context"
+	"io"
+	"mime/multipart"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/miguelangel-nubla/immich-optimizer/internal/domain/entity"
+	"github.com/miguelangel-nubla/immich-optimizer/research/downloadalias"
+)
+
+// ordinaryAliasForm is intentionally narrower than Immich's accepted upload
+// schema. Unknown, repeated or special fields cause observation to be skipped;
+// they never affect normal upload handling.
+func ordinaryAliasForm(path,boundary string)bool{
+	f,err:=os.Open(path);if err!=nil{return false};defer f.Close()
+	mr:=multipart.NewReader(f,boundary)
+	seen:=map[string]bool{}
+	for {
+		p,err:=mr.NextPart()
+		if err==io.EOF{break};if err!=nil{return false}
+		k:=p.FormName()
+		if seen[k]{return false};seen[k]=true
+		switch k{
+		case "assetData":
+			if p.FileName()==""{return false}
+		case "deviceAssetId","deviceId","fileCreatedAt","fileModifiedAt","filename":
+			if p.FileName()!=""{return false}
+			b,err:=io.ReadAll(io.LimitReader(p,4097));if err!=nil||len(b)==0||len(b)>4096{return false}
+		default:return false
+		}
+	}
+	return seen["assetData"]&&seen["deviceAssetId"]&&seen["deviceId"]&&seen["fileCreatedAt"]&&seen["fileModifiedAt"]
+}
+
+// observeUploadAlias is strictly a shadow observation. It cannot change
+// the normal upload result, the stored asset or client sync state.
+func (s *Server) observeUploadAlias(ctx context.Context,spec jobSpec,boundary string,targets []*targetPart){
+	if !s.cfg.ResearchUploadAliasShadow||s.cfg.Processor==nil||len(s.cfg.Downloads)==0||s.cfg.PassDownloads||
+		len(targets)!=1||spec.method!=http.MethodPost||spec.url.Path!="/api/assets"||spec.url.RawQuery!=""{return}
+	t:=targets[0]
+	ext:=strings.ToLower(filepath.Ext(t.fileName))
+	if ext!=".jpg"&&ext!=".jpeg"{return}
+	auth,ok:=researchAliasAuth(spec.header);if !ok{return}
+	const limit int64=128<<20
+	st,err:=os.Stat(t.srcPath);if err!=nil||!st.Mode().IsRegular()||st.Size()<=0||st.Size()>limit{return}
+	// Bound simultaneous extra work. No waiting for a research slot.
+	select{case s.downloadSem<-struct{}{}:default:return}
+	defer func(){<-s.downloadSem}()
+	if !ordinaryAliasForm(spec.spoolPath,boundary){return}
+	probe,cancel:=context.WithTimeout(ctx,5*time.Second);defer cancel()
+	n,err:=downloadalias.NewNative(s.cfg.UpstreamURL.String(),auth,s.client.Transport);if err!=nil{return}
+	idx:=downloadalias.NewIndex(n)
+	// Pilot only: never scan a large library during a real upload.
+	if err:=idx.Rebuild(probe,32,128);err!=nil{return}
+	f,err:=os.Open(t.srcPath);if err!=nil{return}
+	c,ok:=idx.Lookup(probe,f,limit);_ = f.Close()
+	if !ok{return}
+	// Fetch exactly the native original B using the same caller.
+	req,err:=http.NewRequestWithContext(probe,http.MethodGet,"/api/assets/"+c.Asset.ID+"/original?edited=false",nil);if err!=nil{return}
+	req.Header=auth.Clone()
+	resp,err:=s.upstreamGet(probe,req,req.URL.Path,s.streamClient);if err!=nil{return}
+	defer resp.Body.Close()
+	if resp.StatusCode!=http.StatusOK{return}
+	dir,err:=os.MkdirTemp("","io-alias-proof-*");if err!=nil{return};defer os.RemoveAll(dir)
+	src:=filepath.Join(dir,"original.jxl")
+	if err:=spoolTo(src,io.LimitReader(resp.Body,limit+1));err!=nil{return}
+	in,err:=os.Open(src);if err!=nil{return}
+	b,err:=downloadalias.HashStream(in,limit);_ = in.Close();if err!=nil||b.SHA1!=c.Metadata.StoredSHA1{return}
+	// Use precisely the configured download tasks and the actual source
+	// spool, not a second unrelated download or claimed checksum.
+	// Keep the original file name as the task context: fetch it natively.
+	// The snapshot's checksum is rechecked through Lookup after conversion.
+	nameReq,err:=http.NewRequestWithContext(probe,http.MethodGet,"/api/assets/"+c.Asset.ID+"/original?edited=false",nil);if err!=nil{return}
+	nameReq.Header=auth.Clone()
+	name,ok:=s.assetName(nameReq,c.Asset.ID);if !ok||name.edited||!strings.EqualFold(filepath.Ext(name.name),".jxl"){return}
+	res,err:=s.convertDownload(entity.WithTaskInfo(probe,entity.TaskInfo{OriginalName:name.name,Source:entity.SourceDownload}),src)
+	if res!=nil&&res.Cleanup!=nil{defer res.Cleanup()}
+	if err!=nil||res==nil||res.ProcessedFilePath==""||res.ProcessedSize<=0{return}
+	out,err:=os.Open(res.ProcessedFilePath);if err!=nil{return}
+	d,err:=downloadalias.HashStream(out,limit);_ = out.Close()
+	if err!=nil||!c.Proof(b,d)||probe.Err()!=nil{return}
+	f,err=os.Open(t.srcPath);if err!=nil{return}
+	current,ok:=idx.Lookup(probe,f,limit);_ = f.Close()
+	if !ok||current!=c||probe.Err()!=nil{return}
+	// Deliberately no IDs, filenames, hashes or credentials in this log.
+	s.logger.Printf("Research upload alias: exact derivative proof (shadow only)")
+}

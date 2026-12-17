@@ -3,6 +3,7 @@ package proxy
 import (
 	"context"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 	"time"
@@ -27,22 +28,16 @@ func (s *Server) observeDownloadAlias(ctx context.Context, r *http.Request, stor
 	}
 	// Never drop query credentials or change the meaning of a shared-link
 	// request. Only the normal edited preference is recognized.
-	q := r.URL.Query()
+	q, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil { return }
 	if r.URL.RawQuery != "" {
 		if len(q) != 1 || len(q["edited"]) != 1 ||
 			(q.Get("edited") != "true" && q.Get("edited") != "false") {
 			return
 		}
 	}
-	auth := immich.AuthHeaders(r.Header)
-	// First pilot: one bearer or API-key credential, no cookie, mobile
-	// special header or shared-link credential. Lack of support is a miss.
-	if len(auth) != 1 || (len(auth.Values("Authorization")) != 1 && len(auth.Values("X-Api-Key")) != 1) {
-		return
-	}
-	if len(auth.Values("Authorization")) == 1 && !strings.HasPrefix(auth.Get("Authorization"), "Bearer ") {
-		return
-	}
+	auth, allowed := researchAliasAuth(r.Header)
+	if !allowed { return }
 
 	// Limit additional work; the source and converted output are already
 	// on disk. Neither file is read fully into memory.
@@ -75,4 +70,14 @@ func (s *Server) observeDownloadAlias(ctx context.Context, r *http.Request, stor
 	if _, err := n.Register(observeCtx, id, stored, emitted, limit); err != nil {
 		s.logger.Debugf("Research download alias observation skipped")
 	}
+}
+
+// researchAliasAuth excludes all known higher-priority native shared-link
+// and session header variants before forwarding a single caller credential.
+func researchAliasAuth(h http.Header) (http.Header, bool) {
+	if len(h.Values("X-Immich-Share-Slug")) != 0 { return nil,false }
+	auth := immich.AuthHeaders(h)
+	if len(auth)!=1 || (len(auth.Values("Authorization"))!=1 && len(auth.Values("X-Api-Key"))!=1) { return nil,false }
+	if len(auth.Values("Authorization"))==1 && !strings.HasPrefix(auth.Get("Authorization"),"Bearer ") {return nil,false}
+	return auth,true
 }

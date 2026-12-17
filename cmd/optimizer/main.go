@@ -670,6 +670,7 @@ func run(args []string) error {
 			PassUploads:   !config.ProxyConvertUploads,
 			PassDownloads: !config.ProxyConvertDownloads,
 			ResearchDownloadAliases: os.Getenv("IO_RESEARCH_DOWNLOAD_ALIASES") == "true",
+			ResearchUploadAliasShadow: os.Getenv("IO_RESEARCH_UPLOAD_ALIAS_SHADOW") == "true",
 			Downloads:     config.Tasks.Downloads,
 			Processor:     processorAdapter,
 			// The same limits as for uploads.

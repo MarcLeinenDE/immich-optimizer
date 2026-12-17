@@ -59,6 +59,8 @@ type Config struct {
 	// ResearchDownloadAliases records exact compatible download observations.
 	// Disabled by default; never changes upload or sync responses.
 	ResearchDownloadAliases bool
+	// ResearchUploadAliasShadow only records a proven candidate in logs.
+	ResearchUploadAliasShadow bool
 	// Downloads are the tasks that convert an original on its way out, run
 	// by Processor. Without them downloads pass through untouched.
 	Downloads []entity.Task

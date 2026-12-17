@@ -49,3 +49,14 @@ are excluded; a cache entry initially prepared for HEAD/range can miss an
 observation on a later GET, intentionally safe. This is not a proof of delivery
 to the device. It records a produced derivative, not backup/deletion status.
 No automatic index service, upload short circuit, or mobile sync changes.
+
+## Upload shadow pilot
+
+IO_RESEARCH_UPLOAD_ALIAS_SHADOW=true enables a log-only check on ordinary JPEG
+uploads before normal conversion, default off. No change to upload response or
+sync. Strict basic multipart allowlist, one authenticated caller, no query,
+32 scanned assets / 128 records, five-second context, 128 MiB source/output
+hash bound, nonblocking shared download slot. The proof uses the actual native
+B spool and configured download converter, and rechecks the candidate. A miss
+or error has no effect. Full per-upload scan is explicitly a small-library
+research strategy, not production design. No durable proof or backup authority.
