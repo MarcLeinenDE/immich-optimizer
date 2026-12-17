@@ -119,3 +119,18 @@ response or ambiguous network failure never triggers another upload. A selected
 reuse does not refresh the existing marker on a duplicate response; its C->B
 marker is only supplied to native creation. The normal delivery audit records
 the actual reused output checksum and size, not the unused regular result.
+
+## Direct persistent hint index
+
+The active research path no longer scans the library on upload. After native
+metadata registration, a disposable hint is stored below the existing undone
+volume (.download-alias-index), keyed by owner and actual SHA256. A fresh
+process uses the same mounted volume. Lookup does not retain credentials and
+requires current caller owner/asset/metadata reads and fresh byte proof. The
+cache contains IDs and digests only; 256 shards with 512 entries per shard,
+2 KiB maximum record, no eviction of ambiguity, atomic rename under local
+nonblocking flock. Full/corrupt/missing/unavailable cache falls back normally.
+No automatic recovery of earlier native metadata is implemented here: a new
+converted download repopulates the cache. Native metadata remains unchanged.
+The old bounded scanner is retained for research tests, not the upload path.
+Local Linux filesystem only; no distributed lock or multi-host guarantee.

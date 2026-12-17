@@ -67,8 +67,10 @@ func (s *Server) observeDownloadAlias(ctx context.Context, r *http.Request, stor
 	if err != nil {
 		return
 	}
-	if _, err := n.Register(observeCtx, id, stored, emitted, limit); err != nil {
-		s.logger.Debugf("Research download alias observation skipped")
+	c,err:=n.RegisterCandidate(observeCtx,id,stored,emitted,limit)
+	if err!=nil {s.logger.Debugf("Research download alias observation skipped");return}
+	if s.aliasIndex!=nil {
+		if err:=s.aliasIndex.Remember(observeCtx,c);err!=nil{s.logger.Debugf("Research download alias hint not cached")}
 	}
 }
 

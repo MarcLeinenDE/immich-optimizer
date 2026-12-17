@@ -16,7 +16,7 @@ type reuseValidator interface{
 
 // tryReuseDownload preserves the regular output on every failure before the
 // native request. It never issues a second upload after an ambiguous response.
-func (s *Server) tryReuseDownload(ctx context.Context,n *downloadalias.Native,idx *downloadalias.Index,c downloadalias.Candidate,b downloadalias.Digests,src string,t *targetPart,limit int64){
+func (s *Server) tryReuseDownload(ctx context.Context,n *downloadalias.Native,idx *downloadalias.DirectIndex,c downloadalias.Candidate,b downloadalias.Digests,src string,t *targetPart,limit int64){
 	checker,ok:=s.conv.(reuseValidator)
 	if !ok||ctx.Err()!=nil||t.res==nil||t.res.Marker==nil{return}
 	regular:=t.res
@@ -38,7 +38,7 @@ func (s *Server) tryReuseDownload(ctx context.Context,n *downloadalias.Native,id
 	// Recheck ownership, current snapshot, native C miss and active B hit
 	// after the additional checker. The native API has no reservation.
 	in,err=os.Open(t.srcPath);if err!=nil{return}
-	current,ok:=idx.Lookup(ctx,in,limit);_ = in.Close()
+	current,ok:=idx.Lookup(ctx,n,in,limit);_ = in.Close()
 	if !ok||current!=c||!n.ReusePreflight(ctx,c)||ctx.Err()!=nil{return}
 	// New provenance must describe actual C->B reuse, not claim that the
 	// regular command produced B or copy the existing asset's A history.

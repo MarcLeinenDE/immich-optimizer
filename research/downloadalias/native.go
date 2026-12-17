@@ -154,16 +154,21 @@ type item struct{
 // the exact input and output streams from a trusted converter. No upload is
 // suppressed by this operation. A fresh source snapshot brackets the hashes.
 func (n *Native) Register(ctx context.Context,id string,stored,emitted io.Reader,limit int64)(Metadata,error){
-	owner,err:=n.owner(ctx);if err!=nil{return Metadata{},err}
-	a,err:=n.asset(ctx,owner,id);if err!=nil{return Metadata{},err}
-	b,err:=HashStream(stored,limit);if err!=nil{return Metadata{},err}
-	c,err:=HashStream(emitted,limit);if err!=nil{return Metadata{},err}
-	if b.SHA1!=hex.EncodeToString(a.Stored[:]) || b.SHA1==c.SHA1{return Metadata{},ErrIneligible}
+	c,err:=n.RegisterCandidate(ctx,id,stored,emitted,limit)
+	return c.Metadata,err
+}
+
+func (n *Native) RegisterCandidate(ctx context.Context,id string,stored,emitted io.Reader,limit int64)(Candidate,error){
+	owner,err:=n.owner(ctx);if err!=nil{return Candidate{},err}
+	a,err:=n.asset(ctx,owner,id);if err!=nil{return Candidate{},err}
+	b,err:=HashStream(stored,limit);if err!=nil{return Candidate{},err}
+	c,err:=HashStream(emitted,limit);if err!=nil{return Candidate{},err}
+	if b.SHA1!=hex.EncodeToString(a.Stored[:]) || b.SHA1==c.SHA1{return Candidate{},ErrIneligible}
 	m:=Metadata{1,c.SHA256,c.SHA1,b.SHA1,c.Size}
-	current,err:=n.asset(ctx,owner,id);if err!=nil||current!=a{return Metadata{},ErrIneligible}
+	current,err:=n.asset(ctx,owner,id);if err!=nil||current!=a{return Candidate{},ErrIneligible}
 	payload:=map[string]any{"items":[]map[string]any{{"key":prefix+m.SHA256,"value":m}}}
-	if err:=n.call(ctx,http.MethodPut,"/assets/"+id+"/metadata",payload,nil);err!=nil{return Metadata{},err}
-	return m,nil
+	if err:=n.call(ctx,http.MethodPut,"/assets/"+id+"/metadata",payload,nil);err!=nil{return Candidate{},err}
+	return Candidate{a,m},nil
 }
 
 type Candidate struct {

@@ -22,6 +22,7 @@ import (
 // Deliberately different quality settings in one user-defined task provide
 // a stable B smaller than D. These are fixtures, not a required user profile.
 func TestDownloadAliasReuseOptIn(t *testing.T){
+	cache:=sharedDir(t)+":/undone/.download-alias-index"
 	ctx,cancel:=context.WithTimeout(context.Background(),120*time.Second);defer cancel()
 	const profile = `downloads:
 - name: webp-to-png
@@ -42,7 +43,7 @@ tasks:
 	if err:=os.WriteFile(filepath.Join(dir,"tasks.yaml"),[]byte(profile),0644);err!=nil{t.Fatal(err)}
 	u,other:=newUser(t),newUser(t)
 	env:=map[string]string{"IO_MODE":"proxy","IO_TASKS_FILE":"/test-profile/tasks.yaml","IO_RESEARCH_DOWNLOAD_ALIASES":"true"}
-	_,proxy:=startOptimizer(t,env,true,dir+":/test-profile:ro",sharedDir(t)+":/undone")
+	_,proxy:=startOptimizer(t,env,true,dir+":/test-profile:ro",sharedDir(t)+":/undone",cache)
 	status,out:=u.upload(t,proxy,filepath.Join(mediaDir,"photo.jpg"),"photo.jpg",nil)
 	if status!=http.StatusCreated{t.Fatalf("initial upload: %d %v",status,out)}
 	a:=u.waitReady(t,out["id"])
@@ -68,7 +69,7 @@ tasks:
 	d:=other.waitReady(t,out["id"])
 	if d.OriginalMimeType!="image/webp"||d.Checksum==a.Checksum{t.Fatal("expected different regular output")}
 	env["IO_RESEARCH_REUSE_DOWNLOADS"]="true"
-	name,reuse:=startOptimizer(t,env,true,dir+":/test-profile:ro",sharedDir(t)+":/undone")
+	name,reuse:=startOptimizer(t,env,true,dir+":/test-profile:ro",sharedDir(t)+":/undone",cache)
 	status,out=u.upload(t,reuse,p,"download.png",nil)
 	logs,err:=exec.Command("docker","logs",name).CombinedOutput();if err!=nil{t.Fatal(err)}
 	if status!=http.StatusOK||out["id"]!=a.ID||out["status"]!="duplicate"{t.Fatalf("reuse: %d %v; logs: %s",status,out,logs)}
@@ -100,7 +101,7 @@ tasks:
 	if err:=os.Chmod(keepDir,0755);err!=nil{t.Fatal(err)}
 	keepProfile:=strings.Replace(profile,"extensions: [jpg, jpeg, png]","extensions: [jpg, jpeg]",1)+"\n- name: keep-png\n  command: \"\"\n  extensions: [png]\n"
 	if err:=os.WriteFile(filepath.Join(keepDir,"tasks.yaml"),[]byte(keepProfile),0644);err!=nil{t.Fatal(err)}
-	keepName,keep:=startOptimizer(t,env,true,keepDir+":/test-profile:ro",sharedDir(t)+":/undone")
+	keepName,keep:=startOptimizer(t,env,true,keepDir+":/test-profile:ro",sharedDir(t)+":/undone",cache)
 	status,out=u.upload(t,keep,p,"download.png",nil)
 	if status!=http.StatusCreated||out["id"]==a.ID||out["id"]==""{t.Fatalf("keep: %d %v",status,out)}
 	id:=out["id"]

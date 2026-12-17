@@ -21,6 +21,7 @@ import (
 // a user-defined WebP -> PNG download, as well as shipped JPEG XL profiles.
 // No real upload is suppressed; this is not a generic reuse approval.
 func TestDownloadAliasGenericObservation(t *testing.T) {
+	cache:=sharedDir(t)+":/undone/.download-alias-index"
 	ctx,cancel:=context.WithTimeout(context.Background(),120*time.Second);defer cancel()
 	const profile = `downloads:
 - name: webp-to-png
@@ -39,7 +40,7 @@ tasks:
 	if err:=os.Chmod(dir,0755);err!=nil{t.Fatal(err)}
 	u:=newUser(t)
 	env:=map[string]string{"IO_MODE":"proxy","IO_TASKS_FILE":"/test-profile/tasks.yaml","IO_RESEARCH_DOWNLOAD_ALIASES":"true"}
-	_,download:=startOptimizer(t,env,true,dir+":/test-profile:ro",sharedDir(t)+":/undone")
+	_,download:=startOptimizer(t,env,true,dir+":/test-profile:ro",sharedDir(t)+":/undone",cache)
 	status,out:=u.upload(t,download,filepath.Join(mediaDir,"photo.jpg"),"photo.jpg",nil)
 	if status!=http.StatusCreated{t.Fatalf("initial upload: %d %v",status,out)}
 	a:=u.waitReady(t,out["id"])
@@ -62,7 +63,7 @@ tasks:
 	p:=filepath.Join(t.TempDir(),"download.png")
 	if err:=os.WriteFile(p,c,0600);err!=nil{t.Fatal(err)}
 	env["IO_RESEARCH_UPLOAD_ALIAS_SHADOW"]="true"
-	name,upload:=startOptimizer(t,env,true,dir+":/test-profile:ro",sharedDir(t)+":/undone")
+	name,upload:=startOptimizer(t,env,true,dir+":/test-profile:ro",sharedDir(t)+":/undone",cache)
 	status,out=u.upload(t,upload,p,"download.png",nil)
 	if status!=http.StatusOK&&status!=http.StatusCreated{t.Fatalf("regular reimport: %d %v",status,out)}
 	count:=func(container string)int{
@@ -80,7 +81,7 @@ tasks:
 	keepProfile:=strings.Replace(profile,"extensions: [jpg, jpeg, png]","extensions: [jpg, jpeg]",1)
 	keepProfile+= "\n- name: keep-png\n  command: \"\"\n  extensions: [png]\n"
 	if err:=os.WriteFile(filepath.Join(keepDir,"tasks.yaml"),[]byte(keepProfile),0644);err!=nil{t.Fatal(err)}
-	keepName,keepProxy:=startOptimizer(t,env,true,keepDir+":/test-profile:ro",sharedDir(t)+":/undone")
+	keepName,keepProxy:=startOptimizer(t,env,true,keepDir+":/test-profile:ro",sharedDir(t)+":/undone",cache)
 	status,out=u.upload(t,keepProxy,p,"download.png",nil)
 	if status!=http.StatusCreated||out["id"]==a.ID||out["id"]==""{t.Fatalf("keep did not create actual C: %d %v",status,out)}
 	keepID:=out["id"]
@@ -102,7 +103,7 @@ tasks:
 	// The profile was switched to the stock profile. It has no WebP
 	// download task; the existing hint must not cause any proof.
 	env["IO_TASKS_FILE"]="/cfg/profile1/tasks.yaml"
-	changed,changedProxy:=startOptimizer(t,env,true,sharedDir(t)+":/undone")
+	changed,changedProxy:=startOptimizer(t,env,true,sharedDir(t)+":/undone",cache)
 	status,out=u.upload(t,changedProxy,p,"download.png",nil)
 	if status!=http.StatusOK&&status!=http.StatusCreated{t.Fatalf("changed profile upload: %d %v",status,out)}
 	if count(changed)!=0{t.Fatal("unsupported download task proved alias")}
@@ -110,7 +111,7 @@ tasks:
 	// Disabling download conversion also disables observation.
 	env["IO_TASKS_FILE"]="/test-profile/tasks.yaml"
 	env["IO_PROXY_CONVERT_DOWNLOADS"]="false"
-	off,offProxy:=startOptimizer(t,env,true,dir+":/test-profile:ro",sharedDir(t)+":/undone")
+	off,offProxy:=startOptimizer(t,env,true,dir+":/test-profile:ro",sharedDir(t)+":/undone",cache)
 	status,out=u.upload(t,offProxy,p,"download.png",nil)
 	if status!=http.StatusOK&&status!=http.StatusCreated{t.Fatalf("disabled download upload: %d %v",status,out)}
 	if count(off)!=0{t.Fatal("disabled download conversion proved alias")}
@@ -125,7 +126,7 @@ tasks:
 	delete(env,"IO_PROXY_CONVERT_DOWNLOADS")
 	for _,trashed:=range []bool{false,true}{
 		if trashed{must(t,u.key,http.MethodDelete,"/assets",map[string]any{"ids":[]string{cID}},nil)}
-		container,endpoint:=startOptimizer(t,env,true,dir+":/test-profile:ro",sharedDir(t)+":/undone")
+		container,endpoint:=startOptimizer(t,env,true,dir+":/test-profile:ro",sharedDir(t)+":/undone",cache)
 		status,out=u.upload(t,endpoint,p,"download.png",nil)
 		if status!=http.StatusOK&&status!=http.StatusCreated{t.Fatalf("native C precedence shadow: %d %v",status,out)}
 		if count(container)!=0{t.Fatalf("native C was considered an alias (trashed=%v)",trashed)}

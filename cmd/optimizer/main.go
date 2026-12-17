@@ -672,6 +672,7 @@ func run(args []string) error {
 			ResearchDownloadAliases: os.Getenv("IO_RESEARCH_DOWNLOAD_ALIASES") == "true",
 			ResearchUploadAliasShadow: os.Getenv("IO_RESEARCH_UPLOAD_ALIAS_SHADOW") == "true",
 			ResearchReuseDownloads: os.Getenv("IO_RESEARCH_REUSE_DOWNLOADS") == "true",
+			ResearchAliasIndexDir: filepath.Join(config.UndoneDir,".download-alias-index"),
 			Downloads:     config.Tasks.Downloads,
 			Processor:     processorAdapter,
 			// The same limits as for uploads.

@@ -29,6 +29,7 @@ import (
 	"github.com/miguelangel-nubla/immich-optimizer/internal/domain/entity"
 	"github.com/miguelangel-nubla/immich-optimizer/internal/domain/port"
 	"github.com/miguelangel-nubla/immich-optimizer/internal/logger"
+	"github.com/miguelangel-nubla/immich-optimizer/research/downloadalias"
 )
 
 // WaitPath is the browser keep-alive redirect target. A browser's upload is
@@ -64,6 +65,8 @@ type Config struct {
 	// ResearchReuseDownloads explicitly permits a different verified existing
 	// output instead of the regular output. Disabled by default.
 	ResearchReuseDownloads bool
+	// ResearchAliasIndexDir is a disposable local hint cache, not a database of truth.
+	ResearchAliasIndexDir string
 	// Downloads are the tasks that convert an original on its way out, run
 	// by Processor. Without them downloads pass through untouched.
 	Downloads []entity.Task
@@ -103,6 +106,7 @@ type Server struct {
 	names        nameCache
 	downloads    downloadCache
 	downloadSem  chan struct{}
+	aliasIndex *downloadalias.DirectIndex
 
 	baseCtx    context.Context
 	cancelBase context.CancelCauseFunc
@@ -151,6 +155,7 @@ func NewServer(cfg Config, conv port.Converter, log *logger.Logger) *Server {
 		baseCtx:      baseCtx,
 		cancelBase:   cancel,
 	}
+	if cfg.ResearchAliasIndexDir!="" {s.aliasIndex=downloadalias.NewDirectIndex(cfg.ResearchAliasIndexDir)}
 	s.server = &http.Server{
 		Addr:              cfg.BindAddr,
 		Handler:           s,

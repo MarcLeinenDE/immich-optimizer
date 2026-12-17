@@ -20,10 +20,11 @@ import (
 // TestDownloadAliasUploadShadow checks actual upload observation without
 // changing the original optimizer's reimport outcome.
 func TestDownloadAliasUploadShadow(t *testing.T) {
+	cache:=sharedDir(t)+":/undone/.download-alias-index"
 	ctx,cancel:=context.WithTimeout(context.Background(),90*time.Second);defer cancel()
 	u,other:=newUser(t),newUser(t)
 	env:=map[string]string{"IO_MODE":"proxy","IO_TASKS_FILE":"/cfg/profile1/tasks.yaml","IO_RESEARCH_DOWNLOAD_ALIASES":"true"}
-	_,download:=startOptimizer(t,env,true,sharedDir(t)+":/undone")
+	_,download:=startOptimizer(t,env,true,sharedDir(t)+":/undone",cache)
 	status,out:=u.upload(t,download,filepath.Join(mediaDir,"photo.jpg"),"photo.jpg",nil)
 	if status!=http.StatusCreated{t.Fatalf("initial upload: %d %v",status,out)}
 	a:=u.waitReady(t,out["id"])
@@ -40,7 +41,7 @@ func TestDownloadAliasUploadShadow(t *testing.T) {
 	p:=filepath.Join(t.TempDir(),"download.jpg")
 	if err:=os.WriteFile(p,data,0600);err!=nil{t.Fatal(err)}
 	env["IO_RESEARCH_UPLOAD_ALIAS_SHADOW"]="true"
-	name,upload:=startOptimizer(t,env,true,sharedDir(t)+":/undone")
+	name,upload:=startOptimizer(t,env,true,sharedDir(t)+":/undone",cache)
 	count:=func()int{
 		t.Helper()
 		logs,err:=exec.Command("docker","logs",name).CombinedOutput();if err!=nil{t.Fatal(err)}
@@ -60,7 +61,7 @@ func TestDownloadAliasUploadShadow(t *testing.T) {
 	if (status!=http.StatusOK&&status!=http.StatusCreated)||count()!=1{t.Fatalf("special form altered or proved: %d %v",status,out)}
 	// With feature disabled, no observation even for the same exact bytes.
 	delete(env,"IO_RESEARCH_UPLOAD_ALIAS_SHADOW")
-	offName,off:=startOptimizer(t,env,true,sharedDir(t)+":/undone")
+	offName,off:=startOptimizer(t,env,true,sharedDir(t)+":/undone",cache)
 	status,out=u.upload(t,off,p,"download.jpg",nil)
 	if status!=http.StatusOK&&status!=http.StatusCreated{t.Fatalf("default upload: %d %v",status,out)}
 	logs,err:=exec.Command("docker","logs",offName).CombinedOutput();if err!=nil{t.Fatal(err)}

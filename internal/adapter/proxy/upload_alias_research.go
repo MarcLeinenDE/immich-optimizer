@@ -58,11 +58,10 @@ func (s *Server) observeUploadAlias(ctx context.Context,spec jobSpec,boundary st
 	n,err:=downloadalias.NewNative(s.cfg.UpstreamURL.String(),auth,s.client.Transport);if err!=nil{return}
 	// Native C identity always has priority over an optional alias candidate.
 	if !n.UploadMiss(probe,t.sha1){return}
-	idx:=downloadalias.NewIndex(n)
-	// Pilot only: never scan a large library during a real upload.
-	if err:=idx.Rebuild(probe,32,128);err!=nil{return}
+	idx:=s.aliasIndex
+	if idx==nil{return}
 	f,err:=os.Open(t.srcPath);if err!=nil{return}
-	c,ok:=idx.Lookup(probe,f,limit);_ = f.Close()
+	c,ok:=idx.Lookup(probe,n,f,limit);_ = f.Close()
 	if !ok{return}
 	// Fetch exactly the native original B using the same caller.
 	req,err:=http.NewRequestWithContext(probe,http.MethodGet,"/api/assets/"+c.Asset.ID+"/original?edited=false",nil);if err!=nil{return}
@@ -92,7 +91,7 @@ func (s *Server) observeUploadAlias(ctx context.Context,spec jobSpec,boundary st
 	d,err:=downloadalias.HashStream(out,limit);_ = out.Close()
 	if err!=nil||!c.Proof(b,d)||probe.Err()!=nil{return}
 	f,err=os.Open(t.srcPath);if err!=nil{return}
-	current,ok:=idx.Lookup(probe,f,limit);_ = f.Close()
+	current,ok:=idx.Lookup(probe,n,f,limit);_ = f.Close()
 	if !ok||current!=c||probe.Err()!=nil||!n.ReusePreflight(probe,c){return}
 	// Deliberately no IDs, filenames, hashes or credentials in this log.
 	s.logger.Printf("Research upload alias: exact derivative proof (shadow only)")
