@@ -1,0 +1,87 @@
+name: Download metadata adapter
+
+# A single headless roundtrip against exact stock source. No publication,
+# Android emulator, private input or modification of tracked stock files.
+on:
+  push:
+    branches:
+      - research/download-metadata-adapter
+    paths:
+      - '.github/workflows/download-metadata-adapter.yaml'
+      - 'e2e/download_metadata_adapter_test.go'
+      - 'research/downloadalias/**'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: download-metadata-adapter
+  cancel-in-progress: false
+
+jobs:
+  roundtrip:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout test harness
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Checkout exact stock source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: miguelangel-nubla/immich-optimizer
+          ref: '86eb5c58af651e0febb8e517b4d9404cbe8254ac'
+          path: stock
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version-file: 'stock/go.mod'
+          cache: false
+
+      - name: Verify stock and inject test only
+        run: |
+          set -euo pipefail
+          test "$(git -C stock rev-parse HEAD)" = '86eb5c58af651e0febb8e517b4d9404cbe8254ac'
+          test -z "$(git -C stock status --porcelain)"
+          test ! -e stock/e2e/download_metadata_adapter_test.go
+          cp e2e/download_metadata_adapter_test.go stock/e2e/
+          mkdir -p stock/research
+          cp -r research/downloadalias stock/research/
+          gofmt -w stock/research/downloadalias/*.go
+          gofmt -d stock/e2e/download_metadata_adapter_test.go
+          gofmt -w stock/e2e/download_metadata_adapter_test.go
+          git -C stock diff --exit-code HEAD
+          test "$(git -C stock status --porcelain)" = "$(printf '?? e2e/download_metadata_adapter_test.go\n?? research/')"
+          cd stock
+          go vet -tags e2e ./e2e/
+
+      - name: Verify isolated lookup model with project Go
+        run: |
+          set -euo pipefail
+          go version
+          GO111MODULE=off go vet ./research/downloadalias
+          GO111MODULE=off go test -race -v -count=1 ./research/downloadalias
+
+      - name: Pull and verify official tool image
+        run: |
+          set -euo pipefail
+          image='ghcr.io/miguelangel-nubla/immich-optimizer@sha256:c6150eeee9c6d7f10d0a603224949611f0c46fe3f276772a6beb2c6e35ec9764'
+          docker pull --platform linux/amd64 "$image"
+          test "$(docker image inspect --format '{{.Architecture}}' "$image")" = amd64
+          test "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image")" = '86eb5c58af651e0febb8e517b4d9404cbe8254ac'
+          docker tag "$image" immich-optimizer:ci
+
+      - name: Native metadata roundtrip through real Immich
+        working-directory: stock
+        run: |
+          set -euo pipefail
+          log="$(mktemp)"
+          trap 'rm -f "$log"' EXIT
+          scripts/e2e-test.sh immich-optimizer:ci -v -run '^TestDownloadMetadataAdapter$' | tee "$log"
+          grep -E '^--- PASS: TestDownloadMetadataAdapter \([0-9.]+s\)$' "$log"
+          grep -F 'download metadata adapter checks passed' "$log"
+          git diff --exit-code HEAD

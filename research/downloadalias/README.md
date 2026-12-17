@@ -6,7 +6,7 @@ It deliberately does not modify native checksums, app sync, or HTTP answers.
 Local standard-library validation: Go 1.23.2, gofmt, GO111MODULE=off go vet,
 go test -race -v -count=1 and -race -count=10. The 21 named TestResolve
 subtests and concurrent-observation test passed on synthetic byte strings.
-The project Go 1.26.12 build and real Immich integration remain untested.
+The original model was subsequently tested with project Go 1.26.12 in the native metadata contract workflow.
 
 The caller must establish authenticated ownership, an ordinary active upload
 asset, its actual stored checksum, finalized download bytes, native duplicate
@@ -19,3 +19,20 @@ restart/capacity causes misses. Real authorization, native request validation,
 metadata/sidecar effects, concurrent delete/restore and revalidation at
 commit/response boundaries must be addressed before a duplicate response can
 be emitted. Native bulk upload check and sync aliases are separate work.
+
+## Native metadata adapter
+
+The new research adapter registers one JSON key per emitted SHA256 through the
+native API, under the current caller credentials. A bounded cursor scan builds
+an owner-scoped in-memory index and reads metadata only for eligible ordinary
+own timeline JXL assets. Rebuild invalidates the old generation on failure.
+Search results can include partners; the owner is explicitly checked. Lookup
+hashes streams with a size bound and rereads the source and metadata. No mobile
+sync checkpoints are touched. Native metadata is writable by the owner: a
+candidate is not proof. Proof requires a fresh observation from a trusted
+converter of the exact source bytes. The headless E2E uses an independent stock
+proxy to compare actual download digests; it does not yet wire a converter
+callback into the upload path or emit a duplicate response. The scan is not an
+atomic snapshot of Immich; pagination under concurrent changes, background
+refresh, performance on large libraries, native request validation, and durable
+proof remain open. No feature is enabled in the production proxy.
