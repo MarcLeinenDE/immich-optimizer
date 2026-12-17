@@ -669,6 +669,7 @@ func run(args []string) error {
 			BindAddr:      config.BindAddr,
 			PassUploads:   !config.ProxyConvertUploads,
 			PassDownloads: !config.ProxyConvertDownloads,
+			ResearchDownloadAliases: os.Getenv("IO_RESEARCH_DOWNLOAD_ALIASES") == "true",
 			Downloads:     config.Tasks.Downloads,
 			Processor:     processorAdapter,
 			// The same limits as for uploads.

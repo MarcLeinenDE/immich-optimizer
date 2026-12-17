@@ -36,3 +36,16 @@ callback into the upload path or emit a duplicate response. The scan is not an
 atomic snapshot of Immich; pagination under concurrent changes, background
 refresh, performance on large libraries, native request validation, and durable
 proof remain open. No feature is enabled in the production proxy.
+
+## Opt-in actual download hook
+
+Research only: IO_RESEARCH_DOWNLOAD_ALIASES=true on this branch enables an
+observation after successful JXL-to-JPEG conversion, before the input spool
+is removed. Default off. One bearer or API key, ordinary full GET, only the
+edited query preference, own active ordinary timeline JXL, and 128 MiB per
+spooled file. Optional native API writes have a three-second context deadline;
+errors leave download bytes/status unchanged. HEAD/ranges and shared links
+are excluded; a cache entry initially prepared for HEAD/range can miss an
+observation on a later GET, intentionally safe. This is not a proof of delivery
+to the device. It records a produced derivative, not backup/deletion status.
+No automatic index service, upload short circuit, or mobile sync changes.

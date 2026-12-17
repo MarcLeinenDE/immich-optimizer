@@ -1,0 +1,78 @@
+package proxy
+
+import (
+	"context"
+	"net/http"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/miguelangel-nubla/immich-optimizer/internal/adapter/immich"
+	"github.com/miguelangel-nubla/immich-optimizer/research/downloadalias"
+)
+
+// observeDownloadAlias is an optional research observation, executed only
+// after successful conversion and before the original spool is removed.
+// Failure must never change download bytes, status, or native upload/sync
+// behavior. Only an ordinary authenticated full GET is in scope.
+func (s *Server) observeDownloadAlias(ctx context.Context, r *http.Request, storedPath, emittedPath, srcExt, outExt string) {
+	if !s.cfg.ResearchDownloadAliases || r.Method != http.MethodGet ||
+		r.Header.Get("Range") != "" || !strings.EqualFold(srcExt, ".jxl") ||
+		(!strings.EqualFold(outExt, ".jpg") && !strings.EqualFold(outExt, ".jpeg")) {
+		return
+	}
+	id, _, ok := originalID(r)
+	if !ok {
+		return
+	}
+	// Never drop query credentials or change the meaning of a shared-link
+	// request. Only the normal edited preference is recognized.
+	q := r.URL.Query()
+	if r.URL.RawQuery != "" {
+		if len(q) != 1 || len(q["edited"]) != 1 ||
+			(q.Get("edited") != "true" && q.Get("edited") != "false") {
+			return
+		}
+	}
+	auth := immich.AuthHeaders(r.Header)
+	// First pilot: one bearer or API-key credential, no cookie, mobile
+	// special header or shared-link credential. Lack of support is a miss.
+	if len(auth) != 1 || (len(auth.Values("Authorization")) != 1 && len(auth.Values("X-Api-Key")) != 1) {
+		return
+	}
+	if len(auth.Values("Authorization")) == 1 && !strings.HasPrefix(auth.Get("Authorization"), "Bearer ") {
+		return
+	}
+
+	// Limit additional work; the source and converted output are already
+	// on disk. Neither file is read fully into memory.
+	const limit int64 = 128 << 20
+	for _, path := range []string{storedPath, emittedPath} {
+		st, err := os.Stat(path)
+		if err != nil || !st.Mode().IsRegular() || st.Size() <= 0 || st.Size() > limit {
+			return
+		}
+	}
+	stored, err := os.Open(storedPath) // paths are owned by the download spool
+	if err != nil {
+		return
+	}
+	defer stored.Close()
+	emitted, err := os.Open(emittedPath)
+	if err != nil {
+		return
+	}
+	defer emitted.Close()
+
+	// Independent deadline for optional metadata operations; never retain
+	// caller credentials or retry writes outside this preparation.
+	observeCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	n, err := downloadalias.NewNative(s.cfg.UpstreamURL.String(), auth, s.client.Transport)
+	if err != nil {
+		return
+	}
+	if _, err := n.Register(observeCtx, id, stored, emitted, limit); err != nil {
+		s.logger.Debugf("Research download alias observation skipped")
+	}
+}
