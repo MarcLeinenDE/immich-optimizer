@@ -1,0 +1,48 @@
+name: Download reuse contribution preparation
+on:
+  push:
+    branches:
+      - research/download-alias-contribution-prepare
+    paths:
+      - '.github/workflows/download-alias-contribution-prepare.yaml'
+      - 'research/downloadalias/prepare_contribution.py'
+permissions:
+  contents: read
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout tested research source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Checkout exact upstream base
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: miguelangel-nubla/immich-optimizer
+          ref: '86eb5c58af651e0febb8e517b4d9404cbe8254ac'
+          path: stock
+          persist-credentials: false
+      - name: Set up project Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version-file: stock/go.mod
+          cache: false
+      - name: Prepare and format isolated contribution
+        run: |
+          set -euo pipefail
+          test "$(git -C stock rev-parse HEAD)" = '86eb5c58af651e0febb8e517b4d9404cbe8254ac'
+          test -z "$(git -C stock status --porcelain)"
+          python3 research/downloadalias/prepare_contribution.py
+          git -C stock diff --stat
+      - name: Full Go regression on isolated contribution
+        working-directory: stock
+        run: |
+          set -euo pipefail
+          test -z "$(gofmt -l .)"
+          go mod verify
+          go vet ./...
+          go vet -tags e2e ./e2e/
+          GOOS=darwin go vet ./...
+          go test -race ./...
