@@ -103,6 +103,16 @@ func TestDownloadNativeDuplicateContract(t *testing.T) {
 	// Model deletion between the proof and the native request. Sending B is
 	// NOT a conditional duplicate operation: on miss it creates new B.
 	must(t,u.key,http.MethodDelete,"/assets",map[string]any{"ids":[]string{a.ID},"force":true},nil)
+	// Force delete queues asynchronous cleanup. Wait for the native checksum
+	// index to report an actual miss, rather than assuming DELETE is atomic.
+	deadline:=time.Now().Add(20*time.Second)
+	for {
+		var result struct{Results []struct{Action string} `json:"results"`}
+		must(t,u.key,http.MethodPost,"/assets/bulk-upload-check",map[string]any{"assets":[]map[string]string{{"id":"B","checksum":base64.StdEncoding.EncodeToString(sumB[:])}}},&result)
+		if len(result.Results)==1&&result.Results[0].Action=="accept"{break}
+		if time.Now().After(deadline)||ctx.Err()!=nil{t.Fatal("native force-delete did not remove checksum in time")}
+		time.Sleep(200*time.Millisecond)
+	}
 	status,out=u.upload(t,immichURL,p,"stored.jxl",nil)
 	if status!=http.StatusCreated||out["id"]==a.ID||out["id"]==""{t.Fatalf("after permanent delete: %d %v",status,out)}
 	newID:=out["id"]
