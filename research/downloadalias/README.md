@@ -109,3 +109,13 @@ and a truthful C->B reuse marker, with no synthetic response or old history.
 The original C and regular result remain until upload cleanup. No automatic
 retry after an uncertain native response. No new mobile sync alias, no
 client deletion authorization. Research limits and index scalability remain.
+
+## Reuse delivery and audit
+
+The regular result is retained independently until multipart assembly succeeds.
+A local assembly failure before any upstream upload restores the regular result
+and its marker; the failed candidate and partial multipart are removed. A native
+response or ambiguous network failure never triggers another upload. A selected
+reuse does not refresh the existing marker on a duplicate response; its C->B
+marker is only supplied to native creation. The normal delivery audit records
+the actual reused output checksum and size, not the unused regular result.

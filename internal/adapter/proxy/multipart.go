@@ -56,6 +56,8 @@ type targetPart struct {
 	srcPath     string
 	sha1        string // lowercase hex SHA-1 of the content, as Immich computes it
 	res         *entity.ConvertResult
+	// regular is retained only while an experimental reuse is selected.
+	regular *entity.ConvertResult
 	// named says the name came from the form's name field, which then has
 	// to be given the converted file's name too.
 	named bool
@@ -172,7 +174,7 @@ func (s *Server) runJob(ctx context.Context, j *job, spec jobSpec) jobResult {
 	s.observeUploadAlias(ctx, spec, boundary, targets)
 
 	// Pass 2: build the outgoing multipart in the original part order.
-	outPath, contentType, err := s.buildOutgoing(spec.spoolPath, boundary, targets)
+	outPath, contentType, err := s.buildOutgoingWithReuseFallback(ctx, spec.spoolPath, boundary, targets)
 	if outPath != "" {
 		defer os.Remove(outPath)
 	}
@@ -364,6 +366,9 @@ func markerOf(targets []*targetPart) *entity.Marker {
 // markDuplicate records the marker on the existing asset when Immich answered
 // "duplicate": in that case it ignored the metadata sent with the upload.
 func (s *Server) markDuplicate(ctx context.Context, j *job, spec jobSpec, targets []*targetPart, res jobResult) {
+	// A reused B already has its own verified provenance. Never replace or
+	// refresh that marker with the C->B marker intended for a new creation.
+	if len(targets)==1 && targets[0].regular!=nil{return}
 	marker := markerOf(targets)
 	if marker == nil || res.status != http.StatusOK {
 		return
@@ -404,6 +409,9 @@ func (s *Server) auditUpload(targets []*targetPart, res jobResult) {
 			} else {
 				entry.Detail = fmt.Sprintf("Immich answered %d", res.status)
 			}
+		}
+		if t.regular!=nil && t.res.Marker!=nil {
+			entry.ConvertedSHA1=t.res.Marker.OutputSHA1
 		}
 		if err := s.cfg.Audit.Write(entry); err != nil {
 			s.logger.Warnf("Could not write the audit log: %v", err)

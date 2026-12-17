@@ -53,7 +53,23 @@ func (s *Server) tryReuseDownload(ctx context.Context,n *downloadalias.Native,id
 	// Keep the regular output alive through native multipart construction;
 	// original input remains the source for existing audit/undone handling.
 	next.Release=func(){_ = os.Remove(path);regular.Release()}
+	t.regular=regular
 	t.res=&next
 	selected=true
 	s.logger.Printf("Research upload alias: selected verified stored output (explicit opt-in)")
+}
+
+// buildOutgoingWithReuseFallback can retry local multipart assembly only.
+// No request to Immich has started. Once upload starts there is no fallback
+// or extra network request, including after an ambiguous error.
+func (s *Server) buildOutgoingWithReuseFallback(ctx context.Context,spoolPath,boundary string,targets []*targetPart)(string,string,error){
+	path,contentType,err:=s.buildOutgoing(spoolPath,boundary,targets)
+	if err==nil||ctx.Err()!=nil||len(targets)!=1||targets[0].regular==nil{return path,contentType,err}
+	t:=targets[0]
+	if path!=""{_ = os.Remove(path)}
+	_ = os.Remove(t.res.DeliverPath)
+	// Do not call the composite Release here: it would remove D as well.
+	t.res,t.regular=t.regular,nil
+	s.logger.Printf("Research upload alias: local multipart assembly failed; using regular output")
+	return s.buildOutgoing(spoolPath,boundary,targets)
 }

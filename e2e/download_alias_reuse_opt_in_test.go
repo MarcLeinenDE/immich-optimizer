@@ -5,6 +5,9 @@ package e2e
 import (
 	"bytes"
 	"context"
+	"crypto/sha1"
+	"encoding/hex"
+	"encoding/json"
 	"io"
 	"net/http"
 	"os"
@@ -72,6 +75,26 @@ tasks:
 	if strings.Count(string(logs),"Research upload alias: selected verified stored output (explicit opt-in)")!=1{t.Fatal("reuse was not selected")}
 	if len(u.live(t))!=1||!reflect.DeepEqual(before,u.marker(t,a.ID))||!bytes.Equal(b,get(immichURL,a.ID)){t.Fatal("reuse changed original asset or history")}
 	t.Log("explicit opt-in returns native duplicate for actual B bytes; existing marker and asset unchanged")
+	// The native response was duplicate, and the actual delivery audit must
+	// describe C->B rather than the unused regular conversion D.
+	auditBytes,err:=exec.Command("docker","exec",name,"cat","/undone/audit.log").CombinedOutput()
+	if err!=nil{t.Fatalf("read fixture audit: %v",err)}
+	bHash,cHash:=sha1.Sum(b),sha1.Sum(c)
+	found:=false
+	for _,line:=range strings.Split(string(auditBytes),"\n"){
+		var row struct{
+			Event string `json:"event"`
+			Asset string `json:"asset"`
+			Task string `json:"task"`
+			OriginalSHA1 string `json:"original_sha1"`
+			ConvertedSHA1 string `json:"converted_sha1"`
+			OriginalBytes int64 `json:"original_bytes"`
+			ConvertedBytes int64 `json:"converted_bytes"`
+		}
+		if json.Unmarshal([]byte(line),&row)==nil&&row.Event=="duplicate"&&row.Asset==a.ID&&row.Task=="download-derivative-reuse"&&row.OriginalSHA1==hex.EncodeToString(cHash[:])&&row.ConvertedSHA1==hex.EncodeToString(bHash[:])&&row.OriginalBytes==int64(len(c))&&row.ConvertedBytes==int64(len(b)){found=true}
+	}
+	if !found{t.Fatal("actual reuse audit entry missing")}
+	t.Log("reuse audit records actual C and B hashes, sizes and native duplicate asset ID")
 	// A keep profile must not be overridden even with the experimental flag.
 	keepDir:=t.TempDir()
 	if err:=os.Chmod(keepDir,0755);err!=nil{t.Fatal(err)}
