@@ -55,7 +55,10 @@ jobs:
           gofmt -d stock/e2e/download_metadata_adapter_test.go
           gofmt -w stock/e2e/download_metadata_adapter_test.go
           git -C stock diff --exit-code HEAD
-          test "$(git -C stock status --porcelain)" = "$(printf '?? e2e/download_metadata_adapter_test.go\n?? research/')"
+          git -C stock status --porcelain --untracked-files=all
+          expected="$(printf '%s\n' e2e/download_metadata_adapter_test.go research/downloadalias/README.md research/downloadalias/alias.go research/downloadalias/alias_test.go research/downloadalias/native.go | sort)"
+          actual="$(git -C stock ls-files --others --exclude-standard | sort)"
+          test "$actual" = "$expected"
           cd stock
           go vet -tags e2e ./e2e/
 
