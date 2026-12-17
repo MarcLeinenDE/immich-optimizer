@@ -22,31 +22,7 @@ import (
 
 const prefix = "immich-optimizer-download-"
 const maxJSON = 4 << 20
-var safeExt = regexp.MustCompile(`^\.[A-Za-z0-9]{1,16}package downloadalias
-
-import (
-	"bytes"
-	"context"
-	"crypto/sha1" // Immich file checksum, not authorization.
-	"crypto/sha256"
-	"encoding/base64"
-	"encoding/hex"
-	"encoding/json"
-	"errors"
-	"fmt"
-	"io"
-	"net/http"
-	"net/url"
-	"path/filepath"
-	"regexp"
-	"strings"
-	"sync"
-	"time"
-)
-
-const prefix = "immich-optimizer-download-"
-const maxJSON = 4 << 20
-)
+var safeExt = regexp.MustCompile(`^\.[A-Za-z0-9]{1,16}$`)
 
 // SafeExtension is only a spool-path safety check, not a codec allowlist.
 func SafeExtension(ext string) bool { return safeExt.MatchString(ext) }
