@@ -164,3 +164,24 @@ contract and real reuse/incremental sync characterization. No extra C asset
 projection has been enabled; backup matching and cleanup share checksums.
 
 The mobile lifecycle source-contract test is independent of the optimizer E2E. It exercises official backup SQL and the relevant cleanup/trash-selection predicates without modifying the app or any media.
+
+## Explicit maintenance command (research build)
+
+```sh
+immich-optimizer research-download-alias-recover \\
+  -immich_url http://immich-server:2283 \\
+  -undone_dir /undone \\
+  -api_key_file /run/secrets/immich_recovery_key \\
+  -max_assets 100000 -max_records 100000 -timeout 15m
+```
+
+Run against a trusted direct Immich URL and the same existing undone volume
+and OS user as the optimizer. Use HTTPS when crossing untrusted networks.
+One owner-scoped API key with UserRead, AssetRead and search permission as
+required by the native endpoints; no write key needed. The key is read from
+a bounded file, never supplied on the command line; no default credentials,
+normal configuration loading, server, sync ACKs or native writes. Explicit
+limits, cancellable context and output counts; an incomplete local write may
+leave partial untrusted hints. Existing hints/conflicts are not deleted.
+This command does not turn on reuse or enable mobile deletion. The research
+flags are unchanged; no production release or default behavior change.

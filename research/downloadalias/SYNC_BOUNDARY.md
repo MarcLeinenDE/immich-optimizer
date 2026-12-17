@@ -97,3 +97,29 @@ reuse separate, default off and functional without a fork; document a
 potential optional client distinction between verified derivative backup
 recognition and alias withdrawal versus real asset deletion. Do not start
 the app fork here.
+
+## Disposition of other native sync mechanisms
+
+At the pinned official app revision, custom AssetMetadataV1 is not an alias
+store: updateAssetsMetadataV1/deleteAssetsMetadataV1 in
+[sync_stream.repository.dart L392-431](https://github.com/immich-app/immich/blob/b6b4b80df113656bfa4872cab31c7319e89438a9/mobile/lib/infrastructure/repositories/sync_stream.repository.dart#L392-L431)
+only handle the mobile-app cloud ID key. Do not misuse that key for checksums.
+SyncCompleteV1 is a no-op, pruning is commented out; SyncResetV1 calls reset
+and clears remote tables, including linked album relationships, not just one
+alias ([service L287-297](https://github.com/immich-app/immich/blob/b6b4b80df113656bfa4872cab31c7319e89438a9/mobile/lib/domain/services/sync_stream.service.dart#L287-L297),
+[repository L47-94](https://github.com/immich-app/immich/blob/b6b4b80df113656bfa4872cab31c7319e89438a9/mobile/lib/infrastructure/repositories/sync_stream.repository.dart#L47-L94)).
+Native reset ACK is session-scoped and resets progress
+([server L113-125, L166-184](https://github.com/immich-app/immich/blob/b6b4b80df113656bfa4872cab31c7319e89438a9/server/src/services/sync.service.ts#L113-L125)).
+A full reset is not a suitable routine per-alias revocation, and cannot
+revoke offline devices immediately. Websocket ready/edit upserts still use
+the same remote asset table; partner-delete represents a different native
+event. No fake partner, checksum, trash, cloud ID or reset injection.
+
+For this development phase, defer durable C mobile recognition and its
+cleanup/withdrawal semantics as a separate optional app study. This is a
+bounded design decision based on F222/F223, not a proof of universal
+impossibility. Server-side reuse remains separately optional, works with the
+official app and does not guarantee suppression of recurring phone uploads.
+Exact stored-byte download or lossless reconstruction of the original are
+stock-compatible alternatives when the client supports the resulting file.
+No change to the original A/B sync logic, no fork required or started.

@@ -124,9 +124,16 @@ tasks:
 	recovered:=downloadalias.NewDirectIndex(recoveredDir)
 	if _,ok:=recovered.Lookup(ctx,native,bytes.NewReader(c),1<<20);ok{t.Fatal("empty cache hit")}
 	if report,err:=recovered.RestoreFromNative(ctx,native,32,128);err==nil||report.Hints!=0{t.Fatal("limited scan unexpectedly published")}
-	report,err:=recovered.RestoreFromNative(ctx,native,100,128)
-	if err!=nil||report.Hints!=1||report.Ambiguous!=0{t.Fatalf("native recovery: %+v %v",report,err)}
-	candidate,ok:=downloadalias.NewDirectIndex(recoveredDir).Lookup(ctx,native,bytes.NewReader(c),1<<20)
+	// Invoke the real one-shot binary against the fixture, using an explicit
+	// owner key file (never command-line key contents).
+	keyFile:=filepath.Join(t.TempDir(),"recovery-key")
+	if err:=os.WriteFile(keyFile,[]byte(u.key[1]+"\n"),0600);err!=nil{t.Fatal(err)}
+	cmd:=exec.CommandContext(ctx,binary,"research-download-alias-recover","-immich_url",immichURL,"-undone_dir",recoveredDir,"-api_key_file",keyFile,"-max_assets","100","-max_records","128","-timeout","30s")
+	result,err:=cmd.CombinedOutput()
+	if err!=nil||!strings.Contains(string(result),"hints=1 ambiguous=0")||strings.Contains(string(result),u.key[1]){t.Fatalf("recovery command failed: %v",err)}
+	recovered=downloadalias.NewDirectIndex(filepath.Join(recoveredDir,".download-alias-index"))
+	t.Log("explicit recovery command rebuilt a cache from native metadata without logging credentials")
+	candidate,ok:=recovered.Lookup(ctx,native,bytes.NewReader(c),1<<20)
 	bd,err:=downloadalias.HashStream(bytes.NewReader(get(immichURL,a.ID)),1<<20);if err!=nil{t.Fatal(err)}
 	cd,err:=downloadalias.HashStream(bytes.NewReader(get(proxy,a.ID)),1<<20);if err!=nil{t.Fatal(err)}
 	if !ok||candidate.Asset.ID!=a.ID||!candidate.Proof(bd,cd){t.Fatal("recovered candidate proof failed")}
