@@ -8,6 +8,7 @@ import (
 	"crypto/sha1"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -68,14 +69,30 @@ tasks:
 	if status!=http.StatusCreated{t.Fatalf("control upload: %d %v",status,out)}
 	d:=other.waitReady(t,out["id"])
 	if d.OriginalMimeType!="image/webp"||d.Checksum==a.Checksum{t.Fatal("expected different regular output")}
+	// Exceed the previous 32-asset scan cap with distinct valid JPEG
+	// fixtures. JPEG COM segments change bytes without changing pixels.
+	jpeg,err:=os.ReadFile(filepath.Join(mediaDir,"photo.jpg"));if err!=nil{t.Fatal(err)}
+	if len(jpeg)<2||jpeg[0]!=0xff||jpeg[1]!=0xd8{t.Fatal("fixture is not JPEG")}
+	bulkPath:=filepath.Join(t.TempDir(),"bulk.jpg")
+	for j:=0;j<35;j++{
+		comment:=[]byte(fmt.Sprintf("scale fixture %03d",j))
+		n:=len(comment)+2
+		data:=append([]byte{0xff,0xd8,0xff,0xfe,byte(n>>8),byte(n)},comment...)
+		data=append(data,jpeg[2:]...)
+		if err:=os.WriteFile(bulkPath,data,0600);err!=nil{t.Fatal(err)}
+		code,result:=u.upload(t,immichURL,bulkPath,fmt.Sprintf("scale-%03d.jpg",j),nil)
+		if code!=http.StatusCreated||result["id"]==""{t.Fatalf("scale fixture %d: %d %v",j,code,result)}
+	}
+	countBefore:=len(u.live(t));if countBefore!=36{t.Fatalf("expected 36 live assets, got %d",countBefore)}
 	env["IO_RESEARCH_REUSE_DOWNLOADS"]="true"
 	name,reuse:=startOptimizer(t,env,true,dir+":/test-profile:ro",sharedDir(t)+":/undone",cache)
 	status,out=u.upload(t,reuse,p,"download.png",nil)
 	logs,err:=exec.Command("docker","logs",name).CombinedOutput();if err!=nil{t.Fatal(err)}
 	if status!=http.StatusOK||out["id"]!=a.ID||out["status"]!="duplicate"{t.Fatalf("reuse: %d %v; logs: %s",status,out,logs)}
 	if strings.Count(string(logs),"Research upload alias: selected verified stored output (explicit opt-in)")!=1{t.Fatal("reuse was not selected")}
-	if len(u.live(t))!=1||!reflect.DeepEqual(before,u.marker(t,a.ID))||!bytes.Equal(b,get(immichURL,a.ID)){t.Fatal("reuse changed original asset or history")}
+	if len(u.live(t))!=countBefore||!reflect.DeepEqual(before,u.marker(t,a.ID))||!bytes.Equal(b,get(immichURL,a.ID)){t.Fatal("reuse changed original asset or history")}
 	t.Log("explicit opt-in returns native duplicate for actual B bytes; existing marker and asset unchanged")
+	t.Log("reuse succeeds with 36 native assets, beyond the previous scan cap")
 	// The native response was duplicate, and the actual delivery audit must
 	// describe C->B rather than the unused regular conversion D.
 	auditBytes,err:=exec.Command("docker","exec",name,"cat","/undone/audit.log").CombinedOutput()

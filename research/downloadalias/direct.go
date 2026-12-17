@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"syscall"
+	"time"
 )
 
 // DirectIndex is a disposable local cache of native metadata hints. It contains
@@ -54,7 +55,21 @@ func (i *DirectIndex) Remember(ctx context.Context,c Candidate)error{
 	dir,path,ok:=i.location(c.Asset.Owner,c.Metadata.SHA256);if !ok{return ErrIneligible}
 	if err:=os.MkdirAll(dir,0700);err!=nil{return err}
 	lock,err:=os.OpenFile(filepath.Join(dir,".lock"),os.O_CREATE|os.O_RDWR,0600);if err!=nil{return err};defer lock.Close()
-	if err:=syscall.Flock(int(lock.Fd()),syscall.LOCK_EX|syscall.LOCK_NB);err!=nil{return err}
+	// A short bounded retry lets concurrent observations of the same key
+	// record a conflict rather than silently losing it to a transient lock.
+	// An unavailable cache must not stall normal download handling.
+	deadline:=time.NewTimer(100*time.Millisecond)
+	defer deadline.Stop()
+	for {
+		err:=syscall.Flock(int(lock.Fd()),syscall.LOCK_EX|syscall.LOCK_NB)
+		if err==nil{break}
+		if !errors.Is(err,syscall.EWOULDBLOCK)&&!errors.Is(err,syscall.EINTR){return err}
+		select{
+		case <-ctx.Done():return ctx.Err()
+		case <-deadline.C:return err
+		case <-time.After(2*time.Millisecond):
+		}
+	}
 	defer syscall.Flock(int(lock.Fd()),syscall.LOCK_UN)
 	next:=directRecord{Owner:c.Asset.Owner,ID:c.Asset.ID,Metadata:c.Metadata}
 	old,err:=readDirect(path)

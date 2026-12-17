@@ -134,3 +134,13 @@ No automatic recovery of earlier native metadata is implemented here: a new
 converted download repopulates the cache. Native metadata remains unchanged.
 The old bounded scanner is retained for research tests, not the upload path.
 Local Linux filesystem only; no distributed lock or multi-host guarantee.
+
+## Index scaling and bounded contention
+
+The scaling regression populates 10,000 synthetic hints through Remember,
+then measures 100 direct lookups with exactly 3 native requests per hit.
+A separate real Immich E2E exceeds the previous 32-asset scan limit with
+36 active assets. Capacity tests use a reduced test shard and verify that
+existing entries and conflicts can still be recorded when full. Concurrent
+local writers may retry flock briefly (100ms); timeout or I/O errors remain
+cache misses, not an upload error or a global uniqueness guarantee.
