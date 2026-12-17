@@ -25,7 +25,10 @@ func TestReuseAssessment(t *testing.T){
 		{"pending marker",func(_ *downloadalias.Candidate,_,_ *downloadalias.Digests,m *entity.Marker,_ *entity.ConvertResult){m.State="pending"},reuseFallback},
 		{"wrong stored hash",func(_ *downloadalias.Candidate,b,_ *downloadalias.Digests,_ *entity.Marker,_ *entity.ConvertResult){b.SHA1=strings.Repeat("e",40)},reuseFallback},
 		{"wrong output hash",func(_ *downloadalias.Candidate,_,d *downloadalias.Digests,_ *entity.Marker,_ *entity.ConvertResult){d.SHA1=strings.Repeat("e",40)},reuseFallback},
-		{"larger than regular",func(_ *downloadalias.Candidate,b,_ *downloadalias.Digests,m *entity.Marker,_ *entity.ConvertResult){b.Size=90;m.OutputSize=90},reuseFallback},
+		{"larger than regular but already stored",func(_ *downloadalias.Candidate,b,_ *downloadalias.Digests,m *entity.Marker,_ *entity.ConvertResult){b.Size=90;m.OutputSize=90},reuseNeedsPolicy},
+		{"stored not smaller than upload",func(_ *downloadalias.Candidate,b,_ *downloadalias.Digests,m *entity.Marker,_ *entity.ConvertResult){b.Size=100;m.OutputSize=100},reuseFallback},
+		{"regular not smaller than upload",func(_ *downloadalias.Candidate,_,d *downloadalias.Digests,_ *entity.Marker,r *entity.ConvertResult){d.Size=100;r.OutputSize=100;r.Marker.OutputSize=100},reuseFallback},
+		{"larger than regular with changed task",func(_ *downloadalias.Candidate,b,_ *downloadalias.Digests,m *entity.Marker,r *entity.ConvertResult){b.Size=90;m.OutputSize=90;r.Marker.Task="other"},reuseFallback},
 		{"wrong output format",func(_ *downloadalias.Candidate,_,_ *downloadalias.Digests,_ *entity.Marker,r *entity.ConvertResult){r.DeliverName="file.png";r.Marker.OutputName="file.png"},reuseFallback},
 		{"old schema",func(_ *downloadalias.Candidate,_,_ *downloadalias.Digests,m *entity.Marker,_ *entity.ConvertResult){m.V=0},reuseFallback},
 	}{

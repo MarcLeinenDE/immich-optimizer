@@ -225,7 +225,13 @@ The cache volume must be trusted, local and private to the optimizer.
 The actual reuse E2E now uses the unmodified bundled lossy JPEG XL profile
 in addition to the generic user-defined WebP/PNG profile. It independently
 measures B, C and regular D in a second account, verifies the real proof
-and native response, and expects the ordinary smaller output if B exceeds
-D, ordinary native dedup if B equals D, or selected native B if eligible.
-No relaxed size guard or profile changes. One fixture is not a universal
-format or quality guarantee.
+and native response. Under the revised library-storage policy, eligible
+existing B can be reused even if its byte length exceeds D: adding a new D
+would consume additional storage, while native duplicate B consumes no new
+media bytes. Both outputs must still be smaller than C. Matching bytes B=D
+already deduplicate normally. All proof, profile, Keep, authorization,
+checker and native preflight gates remain. No profile changes or claim of
+quality equivalence. Native preflight is not an atomic reservation: if B
+disappears before the native upload, Immich may create a new B, which may be
+larger than D but is still smaller than C. No source asset is deleted by
+this feature. One fixture is not a universal format or quality guarantee.

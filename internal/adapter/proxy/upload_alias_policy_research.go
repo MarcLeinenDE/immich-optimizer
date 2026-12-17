@@ -36,7 +36,11 @@ func assessReuse(c downloadalias.Candidate,b,d downloadalias.Digests,source *ent
 		b.SHA1!=c.Metadata.StoredSHA1||b.SHA1!=hex.EncodeToString(c.Asset.Stored[:])||
 		m.SHA1!=c.Metadata.SHA1||m.Size!=c.Metadata.Size||res.OriginalSize!=m.Size||
 		source.OutputSHA1!=b.SHA1||source.OutputSize!=b.Size||m.OutputSHA1!=d.SHA1||m.OutputSize!=d.Size||res.OutputSize!=d.Size||
-		b.Size<=0||d.Size<=0||b.Size>=m.Size||d.Size>=m.Size||b.Size>d.Size{return reuseFallback}
+		b.Size<=0||d.Size<=0||b.Size>=m.Size||d.Size>=m.Size{return reuseFallback}
+	// B already exists: adding a distinct D consumes D additional bytes,
+	// even if D is smaller than B. Both candidates must still shrink C.
+	// Native preflight is not a reservation: if B disappears concurrently,
+	// the ordinary native upload can create B instead of returning duplicate.
 	ext:=filepath.Ext(c.Asset.Name)
 	if !downloadalias.SafeExtension(ext)||!strings.EqualFold(ext,filepath.Ext(source.OutputName))||
 		!strings.EqualFold(ext,filepath.Ext(res.DeliverName))||res.DeliverName!=m.OutputName{return reuseFallback}

@@ -67,14 +67,15 @@ func TestDownloadAliasStockProfile(t *testing.T){
 	case bytes.Equal(b,d):
 		if selected||status!=http.StatusOK||out["id"]!=a.ID||len(u.live(t))!=1{t.Fatal("identical regular result changed")}
 		t.Log("stock profile1 ordinary conversion already deduplicates")
-	case len(b)>len(d)||len(b)>=len(c)||len(d)>=len(c):
+	case len(b)>=len(c)||len(d)>=len(c):
 		if selected||status!=http.StatusCreated||out["id"]==a.ID||out["id"]==""||len(u.live(t))!=2{t.Fatalf("stock size guard failed: %d %v",status,out)}
 		u.waitReady(t,out["id"])
 		if !bytes.Equal(d,get(u,immichURL,out["id"])){t.Fatal("stock fallback differed from control")}
-		t.Log("stock profile1 safely keeps smaller regular output")
+		t.Log("stock profile1 preserves regular output when compression size gate fails")
 	default:
 		if !selected||status!=http.StatusOK||out["id"]!=a.ID||out["status"]!="duplicate"||len(u.live(t))!=1{t.Fatalf("eligible stock reuse failed: %d %v; policy=%s",status,out,logs)}
-		t.Log("stock profile1 selected verified JXL and returned native duplicate")
+		t.Logf("stock profile1 selected verified JXL and returned native duplicate; avoided %d additional media bytes",len(d))
+		if len(b)>len(d){t.Log("existing B larger than D: library-storage policy avoids a new asset")}
 	}
 	if !reflect.DeepEqual(before,u.marker(t,a.ID))||!bytes.Equal(b,get(u,immichURL,a.ID)){t.Fatal("stock source changed")}
 	t.Log("unmodified stock JPEG XL profile reuse policy checks passed")
