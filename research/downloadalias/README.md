@@ -198,3 +198,24 @@ The existing pass-through flags and task/Keep/checker gates still apply.
 No new mobile checksum projection or local cleanup authorization. The mode
 uses the current shared undone volume for its disposable cache. The
 maintenance subcommand remains experimental until release review.
+
+## Local cache retention
+
+Keep the fixed bound of 256 shards with 512 entries each (131,072 theoretical
+maximum, uneven shards may fill earlier). At most 2 KiB JSON per record plus
+filesystem overhead. No automatic eviction or access-time updates. Explicit
+maintenance previews by default:
+
+```sh
+immich-optimizer research-download-alias-prune -undone_dir /undone -older_than 2160h
+# Add -apply only to remove the listed category of eligible hints.
+```
+
+The age is time since the cache record was last written, not last access or
+media age. Minimum 24h, default 90 days. Only valid, nonambiguous, older local
+hints are removed under the same shard lock. Ambiguous, malformed, symlink
+and unrelated entries are preserved. No native API requests, no media or
+native metadata deletion, no mobile sync changes. Pruning can reduce hit
+rate; new downloads or explicit recovery can repopulate hints. Native
+metadata is intentionally retained and is not subject to this local cap.
+The cache volume must be trusted, local and private to the optimizer.

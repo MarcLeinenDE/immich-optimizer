@@ -54,3 +54,13 @@ func TestAliasRecoveryCommand(t *testing.T){
 	before:=calls.Load()
 	if err:=runAliasRecovery(context.Background(),[]string{"-help"},&out,&diag);err!=nil||calls.Load()!=before{t.Fatal("help failed")}
 }
+
+func TestAliasPruneCommand(t *testing.T){
+	var out,diag bytes.Buffer
+	ctx:=context.Background()
+	dir:=t.TempDir()
+	if err:=runAliasPrune(ctx,[]string{"-undone_dir",dir},&out,&diag);err!=nil||!strings.Contains(out.String(),"apply=false eligible=0 removed=0"){t.Fatal("preview failed")}
+	if _,err:=os.Stat(filepath.Join(dir,".download-alias-index"));!os.IsNotExist(err){t.Fatal("preview created cache")}
+	if err:=runAliasPrune(ctx,[]string{"-undone_dir",dir,"-older_than","1h","-apply"},&out,&diag);err==nil{t.Fatal("invalid age accepted")}
+	if err:=runAliasPrune(ctx,[]string{"-undone_dir",dir,"-apply"},&out,&diag);err!=nil||!strings.Contains(out.String(),"apply=true eligible=0 removed=0"){t.Fatal("apply failed")}
+}

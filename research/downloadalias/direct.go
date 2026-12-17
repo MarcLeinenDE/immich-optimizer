@@ -58,23 +58,9 @@ func (i *DirectIndex) remember(ctx context.Context,c Candidate,ambiguous bool)er
 	if ctx.Err()!=nil||!c.Asset.eligible()||!uuid.MatchString(c.Asset.ID)||!c.Metadata.valid(prefix+c.Metadata.SHA256)||c.Metadata.StoredSHA1!=hex.EncodeToString(c.Asset.Stored[:]){return ErrIneligible}
 	dir,path,ok:=i.location(c.Asset.Owner,c.Metadata.SHA256);if !ok{return ErrIneligible}
 	if err:=os.MkdirAll(dir,0700);err!=nil{return err}
-	lock,err:=os.OpenFile(filepath.Join(dir,".lock"),os.O_CREATE|os.O_RDWR,0600);if err!=nil{return err};defer lock.Close()
-	// A short bounded retry lets concurrent observations of the same key
-	// record a conflict rather than silently losing it to a transient lock.
-	// An unavailable cache must not stall normal download handling.
-	deadline:=time.NewTimer(100*time.Millisecond)
-	defer deadline.Stop()
-	for {
-		err:=syscall.Flock(int(lock.Fd()),syscall.LOCK_EX|syscall.LOCK_NB)
-		if err==nil{break}
-		if !errors.Is(err,syscall.EWOULDBLOCK)&&!errors.Is(err,syscall.EINTR){return err}
-		select{
-		case <-ctx.Done():return ctx.Err()
-		case <-deadline.C:return err
-		case <-time.After(2*time.Millisecond):
-		}
-	}
-	defer syscall.Flock(int(lock.Fd()),syscall.LOCK_UN)
+	unlock,err:=lockShard(ctx,dir)
+	if err!=nil{return err}
+	defer unlock()
 	next:=directRecord{Owner:c.Asset.Owner,ID:c.Asset.ID,Metadata:c.Metadata,Ambiguous:ambiguous}
 	old,err:=readDirect(path)
 	if err==nil{
@@ -118,4 +104,22 @@ func (i *DirectIndex) Lookup(ctx context.Context,n *Native,uploaded io.Reader,li
 	if row.Key!=prefix+m.SHA256||json.Unmarshal(row.Value,&actual)!=nil||actual!=m||ctx.Err()!=nil{return Candidate{},false}
 	current,err:=readDirect(path);if err!=nil||current!=r{return Candidate{},false}
 	return Candidate{a,m},true
+}
+
+func lockShard(ctx context.Context,dir string)(func(),error){
+	lock,err:=os.OpenFile(filepath.Join(dir,".lock"),os.O_CREATE|os.O_RDWR,0600)
+	if err!=nil{return nil,err}
+	deadline:=time.NewTimer(100*time.Millisecond)
+	defer deadline.Stop()
+	for {
+		err:=syscall.Flock(int(lock.Fd()),syscall.LOCK_EX|syscall.LOCK_NB)
+		if err==nil{break}
+		if !errors.Is(err,syscall.EWOULDBLOCK)&&!errors.Is(err,syscall.EINTR){_ = lock.Close();return nil,err}
+		select{
+		case <-ctx.Done():_ = lock.Close();return nil,ctx.Err()
+		case <-deadline.C:_ = lock.Close();return nil,err
+		case <-time.After(2*time.Millisecond):
+		}
+	}
+	return func(){_ = syscall.Flock(int(lock.Fd()),syscall.LOCK_UN);_ = lock.Close()},nil
 }

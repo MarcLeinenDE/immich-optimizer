@@ -144,6 +144,7 @@ func printUsage(fs *flag.FlagSet) {
 			fmt.Fprintln(out, line)
 		}
 	}
+	fmt.Fprintln(out, "\n  research-download-alias-prune -help\n    \tExperimental local hint cache retention (preview by default)")
 	fmt.Fprintln(out, "\n  research-download-alias-recover -help\n    \tExperimental read-only native metadata recovery")
 	fmt.Fprintln(out, "\n  -version\n    \tShow the current version")
 	fmt.Fprintln(out, "  -healthcheck\n    \tCheck that the optimizer running with these settings answers, and exit (used by the Docker image)")
@@ -566,6 +567,11 @@ func initTask(task *entity.Task) error {
 }
 
 func run(args []string) error {
+	if len(args)>0 && args[0]=="research-download-alias-prune" {
+		ctx,cancel:=signal.NotifyContext(context.Background(),os.Interrupt,syscall.SIGTERM)
+		defer cancel()
+		return runAliasPrune(ctx,args[1:],os.Stdout,flagOutput)
+	}
 	if len(args)>0 && args[0]=="research-download-alias-recover" {
 		ctx,cancel:=signal.NotifyContext(context.Background(),os.Interrupt,syscall.SIGTERM)
 		defer cancel()

@@ -68,3 +68,22 @@ func readRecoveryKey(path string)(string,error){
 	}
 	return key,nil
 }
+
+func runAliasPrune(ctx context.Context,args []string,out,diagnostics io.Writer)error{
+	fs:=flag.NewFlagSet("research-download-alias-prune",flag.ContinueOnError)
+	fs.SetOutput(diagnostics)
+	var undoneDir string
+	var age time.Duration
+	var apply bool
+	fs.StringVar(&undoneDir,"undone_dir","","Existing optimizer undone directory (absolute path)")
+	fs.DurationVar(&age,"older_than",90*24*time.Hour,"Age since last cache record write; minimum 24h")
+	fs.BoolVar(&apply,"apply",false,"Actually remove eligible local hints; default is preview")
+	if err:=fs.Parse(args);errors.Is(err,flag.ErrHelp){return nil}else if err!=nil{return err}
+	if fs.NArg()!=0||!filepath.IsAbs(undoneDir)||age<24*time.Hour{return errors.New("invalid prune arguments")}
+	if st,err:=os.Stat(undoneDir);err!=nil||!st.IsDir(){return errors.New("existing undone directory required")}
+	index:=downloadalias.NewDirectIndex(filepath.Join(undoneDir,".download-alias-index"))
+	report,err:=index.PruneBefore(ctx,time.Now().Add(-age),apply)
+	if err!=nil{return fmt.Errorf("local cache prune incomplete (removed=%d): %w",report.Removed,err)}
+	_,err=fmt.Fprintf(out,"Local hint retention: apply=%t eligible=%d removed=%d ambiguous=%d skipped=%d\n",apply,report.Eligible,report.Removed,report.Ambiguous,report.Skipped)
+	return err
+}
