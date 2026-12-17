@@ -219,3 +219,13 @@ native metadata deletion, no mobile sync changes. Pruning can reduce hit
 rate; new downloads or explicit recovery can repopulate hints. Native
 metadata is intentionally retained and is not subject to this local cap.
 The cache volume must be trusted, local and private to the optimizer.
+
+## Bundled profile1 compatibility
+
+The actual reuse E2E now uses the unmodified bundled lossy JPEG XL profile
+in addition to the generic user-defined WebP/PNG profile. It independently
+measures B, C and regular D in a second account, verifies the real proof
+and native response, and expects the ordinary smaller output if B exceeds
+D, ordinary native dedup if B equals D, or selected native B if eligible.
+No relaxed size guard or profile changes. One fixture is not a universal
+format or quality guarantee.

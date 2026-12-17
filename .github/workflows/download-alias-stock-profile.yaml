@@ -1,0 +1,118 @@
+name: Download alias stock profile
+
+# A single headless roundtrip against exact stock source. No publication,
+# Android emulator or private input; exact research overlay only.
+on:
+  push:
+    branches:
+      - research/download-alias-stock-profile
+    paths:
+      - '.github/workflows/download-alias-stock-profile.yaml'
+      - 'e2e/download_alias_upload_shadow_test.go'
+      - 'e2e/download_alias_generic_observation_test.go'
+      - 'e2e/download_alias_reuse_opt_in_test.go'
+      - 'e2e/download_alias_stock_profile_test.go'
+      - 'research/downloadalias/**'
+      - 'internal/adapter/proxy/**'
+      - 'cmd/optimizer/**'
+      - 'internal/domain/entity/config.go'
+      - 'docs/configuration.md'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: download-alias-stock-profile
+  cancel-in-progress: false
+
+jobs:
+  roundtrip:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout test harness
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Checkout exact stock source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: miguelangel-nubla/immich-optimizer
+          ref: '86eb5c58af651e0febb8e517b4d9404cbe8254ac'
+          path: stock
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version-file: 'stock/go.mod'
+          cache: false
+
+      - name: Verify stock and apply exact research overlay
+        run: |
+          set -euo pipefail
+          test "$(git -C stock rev-parse HEAD)" = '86eb5c58af651e0febb8e517b4d9404cbe8254ac'
+          test -z "$(git -C stock status --porcelain)"
+          test ! -e stock/e2e/download_alias_upload_shadow_test.go
+          cp e2e/download_alias_upload_shadow_test.go e2e/download_alias_generic_observation_test.go e2e/download_alias_reuse_opt_in_test.go e2e/download_alias_stock_profile_test.go stock/e2e/
+          mkdir -p stock/research
+          cp -r research/downloadalias stock/research/
+          gofmt -w stock/research/downloadalias/*.go
+          gofmt -w stock/e2e/download_alias_upload_shadow_test.go stock/e2e/download_alias_generic_observation_test.go stock/e2e/download_alias_reuse_opt_in_test.go stock/e2e/download_alias_stock_profile_test.go
+          test ! -e stock/internal/adapter/proxy/download_alias_research.go
+          cp internal/adapter/proxy/download.go internal/adapter/proxy/server.go internal/adapter/proxy/download_alias_research.go internal/adapter/proxy/upload_alias_research.go internal/adapter/proxy/upload_alias_policy_research.go internal/adapter/proxy/upload_alias_policy_research_test.go internal/adapter/proxy/upload_alias_delivery_research.go internal/adapter/proxy/upload_alias_delivery_research_test.go internal/adapter/proxy/multipart.go stock/internal/adapter/proxy/
+          cp cmd/optimizer/main.go cmd/optimizer/settings.go cmd/optimizer/download_alias_config_test.go cmd/optimizer/download_alias_recovery.go cmd/optimizer/download_alias_recovery_test.go stock/cmd/optimizer/
+          cp internal/domain/entity/config.go stock/internal/domain/entity/
+          cp docs/configuration.md stock/docs/
+          gofmt -w stock/internal/domain/entity/config.go stock/cmd/optimizer/settings.go stock/cmd/optimizer/download_alias_config_test.go
+          cp internal/usecase/convert/engine.go stock/internal/usecase/convert/
+          gofmt -w stock/internal/usecase/convert/engine.go
+          gofmt -w stock/internal/adapter/proxy/{download.go,server.go,download_alias_research.go,upload_alias_research.go,upload_alias_policy_research.go,upload_alias_policy_research_test.go,upload_alias_delivery_research.go,upload_alias_delivery_research_test.go,multipart.go} stock/cmd/optimizer/main.go stock/cmd/optimizer/download_alias_recovery.go stock/cmd/optimizer/download_alias_recovery_test.go
+          git -C stock diff --stat
+          expected_tracked="$(printf '%s\n' cmd/optimizer/main.go cmd/optimizer/settings.go docs/configuration.md internal/domain/entity/config.go internal/adapter/proxy/download.go internal/adapter/proxy/server.go internal/adapter/proxy/multipart.go internal/usecase/convert/engine.go | sort)"
+          test "$(git -C stock diff --name-only HEAD | sort)" = "$expected_tracked"
+          git -C stock status --porcelain --untracked-files=all
+          expected="$(printf '%s\n' cmd/optimizer/download_alias_config_test.go cmd/optimizer/download_alias_recovery.go cmd/optimizer/download_alias_recovery_test.go e2e/download_alias_upload_shadow_test.go e2e/download_alias_generic_observation_test.go e2e/download_alias_reuse_opt_in_test.go e2e/download_alias_stock_profile_test.go internal/adapter/proxy/download_alias_research.go internal/adapter/proxy/upload_alias_research.go internal/adapter/proxy/upload_alias_policy_research.go internal/adapter/proxy/upload_alias_policy_research_test.go internal/adapter/proxy/upload_alias_delivery_research.go internal/adapter/proxy/upload_alias_delivery_research_test.go research/downloadalias/README.md research/downloadalias/SYNC_BOUNDARY.md research/downloadalias/sync_lifecycle_contract_test.py research/downloadalias/alias.go research/downloadalias/alias_test.go research/downloadalias/native.go research/downloadalias/native_generic_test.go research/downloadalias/preflight.go research/downloadalias/preflight_test.go research/downloadalias/direct.go research/downloadalias/direct_test.go research/downloadalias/recovery.go research/downloadalias/recovery_test.go research/downloadalias/retention.go research/downloadalias/retention_test.go | sort)"
+          actual="$(git -C stock ls-files --others --exclude-standard | sort)"
+          printf 'Expected untracked files:\n%s\nActual untracked files:\n%s\n' "$expected" "$actual"
+          test "$actual" = "$expected"
+          cd stock
+          go vet -tags e2e ./e2e/ ./internal/adapter/proxy/ ./cmd/optimizer/
+          go test ./internal/adapter/proxy/ ./cmd/optimizer/ ./internal/usecase/convert/
+
+      - name: Verify isolated lookup model with project Go
+        run: |
+          set -euo pipefail
+          go version
+          GO111MODULE=off go vet ./research/downloadalias
+          GO111MODULE=off go test -race -v -count=1 ./research/downloadalias
+
+      - name: Pull and verify official tool image
+        run: |
+          set -euo pipefail
+          image='ghcr.io/miguelangel-nubla/immich-optimizer@sha256:c6150eeee9c6d7f10d0a603224949611f0c46fe3f276772a6beb2c6e35ec9764'
+          docker pull --platform linux/amd64 "$image"
+          test "$(docker image inspect --format '{{.Architecture}}' "$image")" = amd64
+          test "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image")" = '86eb5c58af651e0febb8e517b4d9404cbe8254ac'
+          docker tag "$image" immich-optimizer:ci
+
+      - name: Native metadata roundtrip through real Immich
+        working-directory: stock
+        run: |
+          set -euo pipefail
+          log="$(mktemp)"
+          trap 'rm -f "$log"' EXIT
+          scripts/e2e-test.sh immich-optimizer:ci -v -run '^TestDownloadAlias(UploadShadow|GenericObservation|ReuseOptIn|StockProfile)$' | tee "$log"
+          grep -E '^--- PASS: TestDownloadAliasUploadShadow \([0-9.]+s\)$' "$log"
+          grep -F 'download alias upload shadow checks passed' "$log"
+          grep -E '^--- PASS: TestDownloadAliasGenericObservation \([0-9.]+s\)$' "$log"
+          grep -F 'download alias generic observation checks passed' "$log"
+          grep -E '^--- PASS: TestDownloadAliasReuseOptIn \([0-9.]+s\)$' "$log"
+          grep -F 'download alias reuse opt-in checks passed' "$log"
+          grep -E '^--- PASS: TestDownloadAliasStockProfile \([0-9.]+s\)$' "$log"
+          grep -F 'unmodified stock JPEG XL profile reuse policy checks passed' "$log"
+          grep -F 'explicit recovery command rebuilt a cache from native metadata without logging credentials' "$log"
+          grep -F 'real reuse and metadata recovery preserve stock A/B sync identities; C has no persistent remote checksum match' "$log"
+          grep -F 'native Keep creates the real C identity in incremental sync; no fabricated alias' "$log"
+          test "$(git diff --name-only HEAD | sort)" = "$(printf '%s\n' cmd/optimizer/main.go cmd/optimizer/settings.go docs/configuration.md internal/domain/entity/config.go internal/adapter/proxy/download.go internal/adapter/proxy/server.go internal/adapter/proxy/multipart.go internal/usecase/convert/engine.go | sort)"
