@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"crypto/sha1"
 	"encoding/base64"
+	"encoding/json"
 	stdimage "image"
 	"image/jpeg"
 	"io"
@@ -94,6 +95,71 @@ func TestDownloadReimportBaseline(t *testing.T) {
 			b, c := save("stored.jxl", stored), save("compatible.jpg", compatible)
 			t.Logf("A original=%s (%d B), B stored=%s (%d B), C compatible=%s (%d B)", sum(original), len(original), sum(stored), len(stored), sum(compatible), len(compatible))
 
+			// A second independent proxy has no access to the first proxy's
+			// temporary cache. Compare actual bytes, not a name or EXIF hint.
+			if !tc.lossless {
+				_, cold := startOptimizer(t, env, true, sharedDir(t)+":/undone")
+				repeated := get(cold)
+				t.Logf("cold download: checksum=%s bytes=%d identical=%t", sum(repeated), len(repeated), bytes.Equal(compatible, repeated))
+				if !bytes.Equal(compatible, repeated) {
+					t.Log("same-config download is not byte-stable; any future recognition must retain exact emitted checksums")
+				}
+			}
+
+			// Native bulk upload check and the proxy's app-sync projection
+			// are distinct contracts. Check both endpoints before reimport.
+			preflight := func(base string, caller *user) map[string]map[string]any {
+				t.Helper()
+				payload, err := json.Marshal(map[string]any{"assets": []map[string]string{
+					{"id": "A", "checksum": sum(original)},
+					{"id": "B", "checksum": sum(stored)},
+					{"id": "C", "checksum": sum(compatible)},
+				}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				req, err := http.NewRequest(http.MethodPost, base+"/api/assets/bulk-upload-check", bytes.NewReader(payload))
+				if err != nil {
+					t.Fatal(err)
+				}
+				req.Header.Set("Content-Type", "application/json")
+				req.Header.Set(caller.key[0], caller.key[1])
+				resp, err := httpc.Do(req)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer resp.Body.Close()
+				var result struct {
+					Results []map[string]any `json:"results"`
+				}
+				if resp.StatusCode != http.StatusOK {
+					t.Fatalf("bulk upload check: HTTP %d", resp.StatusCode)
+				}
+				if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+					t.Fatal(err)
+				}
+				index := map[string]map[string]any{}
+				for _, item := range result.Results {
+					id, _ := item["id"].(string)
+					index[id] = item
+				}
+				if len(index) != 3 {
+					t.Fatalf("unexpected bulk upload check result: %v", result)
+				}
+				return index
+			}
+			directCheck, proxyCheck := preflight(immichURL, u), preflight(proxy, u)
+			t.Logf("bulk check native A=%v B=%v C=%v; proxy A=%v B=%v C=%v", directCheck["A"]["action"], directCheck["B"]["action"], directCheck["C"]["action"], proxyCheck["A"]["action"], proxyCheck["B"]["action"], proxyCheck["C"]["action"])
+			if directCheck["B"]["action"] != "reject" || directCheck["B"]["assetId"] != a.ID || directCheck["B"]["isTrashed"] != false {
+				t.Fatalf("native check did not identify exact active stored asset: %v", directCheck)
+			}
+			if !reflect.DeepEqual(directCheck, proxyCheck) {
+				t.Fatalf("stock proxy unexpectedly altered bulk upload check: %v vs %v", directCheck, proxyCheck)
+			}
+			if directCheck["A"]["action"] != "accept" || directCheck["C"]["action"] != "accept" {
+				t.Fatalf("native check unexpectedly identified a non-stored checksum: %v", directCheck)
+			}
+
 			// A fresh sync projection is observed before any re-upload can
 			// change the server. It is not a real Android/iOS database test.
 			seen := map[string]bool{}
@@ -161,6 +227,12 @@ func TestDownloadReimportBaseline(t *testing.T) {
 			// Exact bytes in a different account must not inherit the first
 			// account's identity or optimizer metadata.
 			other := newUser(t)
+			for _, item := range preflight(proxy, other) {
+				if item["action"] != "accept" {
+					t.Fatalf("bulk check leaked another owner's checksum: %v", item)
+				}
+			}
+			t.Log("second-account bulk upload check accepted all three checksums")
 			status, out = other.upload(t, immichURL, b, "stored.jxl", nil)
 			if status != http.StatusCreated || out["id"] == "" || out["id"] == a.ID {
 				t.Fatalf("cross-account import: %d %v", status, out)
