@@ -8,6 +8,7 @@ on:
       - research/download-reimport-baseline
     paths:
       - '.github/workflows/download-reimport-baseline.yaml'
+      - 'e2e/download_reimport_baseline_test.go'
 
 permissions:
   contents: read
