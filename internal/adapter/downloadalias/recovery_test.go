@@ -35,13 +35,13 @@ func TestRestoreFromNative(t *testing.T) {
 	var writes, foreignReads atomic.Int32
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		if r.Method != "GET" && !(r.Method == "POST" && r.URL.Path == "/api/search/metadata") {
+		if r.Method != http.MethodGet && !(r.Method == http.MethodPost && r.URL.Path == "/api/search/metadata") {
 			writes.Add(1)
-			w.WriteHeader(500)
+			w.WriteHeader(http.StatusInternalServerError)
 			return
 		}
 		if denied.Load() {
-			w.WriteHeader(403)
+			w.WriteHeader(http.StatusForbidden)
 			return
 		}
 		switch r.URL.Path {
@@ -61,9 +61,9 @@ func TestRestoreFromNative(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(map[string]any{"key": prefix + m.SHA256, "value": m})
 		case "/api/assets/" + id3 + "/metadata":
 			foreignReads.Add(1)
-			w.WriteHeader(500)
+			w.WriteHeader(http.StatusInternalServerError)
 		default:
-			w.WriteHeader(404)
+			w.WriteHeader(http.StatusNotFound)
 		}
 	}))
 	defer s.Close()

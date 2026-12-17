@@ -19,7 +19,10 @@ func TestResolve(t *testing.T) {
 		return source, nil
 	}
 	r := New(2)
-	if !r.Observe(source, b, c) || !r.Observe(source, b, c) {
+	if !r.Observe(source, b, c) {
+		t.Fatal("valid registration rejected")
+	}
+	if !r.Observe(source, b, c) {
 		t.Fatal("valid registration not idempotent")
 	}
 	change := func(f func(*Asset)) Verify {

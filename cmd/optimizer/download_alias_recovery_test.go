@@ -19,17 +19,17 @@ func TestAliasRecoveryCommand(t *testing.T) {
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
 		if r.Header.Get("X-Api-Key") != secret {
-			w.WriteHeader(403)
+			w.WriteHeader(http.StatusForbidden)
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
 		switch r.Method + " " + r.URL.Path {
-		case "GET /api/users/me":
+		case http.MethodGet + " /api/users/me":
 			_ = json.NewEncoder(w).Encode(map[string]any{"id": "11111111-1111-4111-8111-111111111111"})
-		case "POST /api/search/metadata":
+		case http.MethodPost + " /api/search/metadata":
 			_ = json.NewEncoder(w).Encode(map[string]any{"assets": map[string]any{"items": []any{}, "nextCursor": nil}})
 		default:
-			w.WriteHeader(500)
+			w.WriteHeader(http.StatusInternalServerError)
 		}
 	}))
 	defer s.Close()

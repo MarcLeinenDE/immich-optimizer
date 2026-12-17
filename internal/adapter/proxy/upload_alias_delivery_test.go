@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"mime"
 	"mime/multipart"
@@ -73,7 +74,7 @@ func TestReuseDeliveryFallback(t *testing.T) {
 			var actual, metadata string
 			for {
 				part, err := r.NextPart()
-				if err == io.EOF {
+				if errors.Is(err, io.EOF) {
 					break
 				}
 				if err != nil {

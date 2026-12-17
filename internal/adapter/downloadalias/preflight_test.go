@@ -26,26 +26,26 @@ func TestNativePreflight(t *testing.T) {
 		status     int
 		want       bool
 	}{
-		{"valid", accept + "," + hit, 200, true},
-		{"reordered", hit + "," + accept, 200, true},
-		{"C already native", cHit + "," + hit, 200, false},
-		{"C in trash", strings.ReplaceAll(cHit, "false", "true") + "," + hit, 200, false},
-		{"B in trash", accept + "," + strings.ReplaceAll(hit, "false", "true"), 200, false},
-		{"B other ID", accept + "," + strings.ReplaceAll(hit, id, other), 200, false},
-		{"B missing", accept + `,{"id":"stored","action":"accept"}`, 200, false},
-		{"missing flag", accept + "," + strings.ReplaceAll(hit, `,"isTrashed":false`, ""), 200, false},
-		{"duplicate echo", accept + "," + accept, 200, false},
-		{"extra echo", accept + "," + hit + "," + accept, 200, false},
-		{"unknown echo", accept + "," + strings.ReplaceAll(hit, "stored", "unexpected"), 200, false},
-		{"unknown action", accept + "," + strings.ReplaceAll(hit, "reject", "other"), 200, false},
-		{"wrong reason", accept + "," + strings.ReplaceAll(hit, "duplicate", "other"), 200, false},
-		{"malformed", accept + ",", 200, false},
-		{"permission denied", accept + "," + hit, 403, false},
-		{"server error", accept + "," + hit, 500, false},
+		{"valid", accept + "," + hit, http.StatusOK, true},
+		{"reordered", hit + "," + accept, http.StatusOK, true},
+		{"C already native", cHit + "," + hit, http.StatusOK, false},
+		{"C in trash", strings.ReplaceAll(cHit, "false", "true") + "," + hit, http.StatusOK, false},
+		{"B in trash", accept + "," + strings.ReplaceAll(hit, "false", "true"), http.StatusOK, false},
+		{"B other ID", accept + "," + strings.ReplaceAll(hit, id, other), http.StatusOK, false},
+		{"B missing", accept + `,{"id":"stored","action":"accept"}`, http.StatusOK, false},
+		{"missing flag", accept + "," + strings.ReplaceAll(hit, `,"isTrashed":false`, ""), http.StatusOK, false},
+		{"duplicate echo", accept + "," + accept, http.StatusOK, false},
+		{"extra echo", accept + "," + hit + "," + accept, http.StatusOK, false},
+		{"unknown echo", accept + "," + strings.ReplaceAll(hit, "stored", "unexpected"), http.StatusOK, false},
+		{"unknown action", accept + "," + strings.ReplaceAll(hit, "reject", "other"), http.StatusOK, false},
+		{"wrong reason", accept + "," + strings.ReplaceAll(hit, "duplicate", "other"), http.StatusOK, false},
+		{"malformed", accept + ",", http.StatusOK, false},
+		{"permission denied", accept + "," + hit, http.StatusForbidden, false},
+		{"server error", accept + "," + hit, http.StatusInternalServerError, false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.Method != "POST" || r.URL.Path != "/api/assets/bulk-upload-check" || r.Header.Get("X-Api-Key") != "fixture-key" {
+				if r.Method != http.MethodPost || r.URL.Path != "/api/assets/bulk-upload-check" || r.Header.Get("X-Api-Key") != "fixture-key" {
 					t.Error("wrong request")
 				}
 				var got struct {

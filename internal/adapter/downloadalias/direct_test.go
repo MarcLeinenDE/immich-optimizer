@@ -40,27 +40,27 @@ func TestDirectIndex(t *testing.T) {
 		calls.Add(1)
 		w.Header().Set("Content-Type", "application/json")
 		if denied.Load() {
-			w.WriteHeader(403)
+			w.WriteHeader(http.StatusForbidden)
 			return
 		}
-		switch {
-		case r.URL.Path == "/api/users/me":
+		switch r.URL.Path {
+		case "/api/users/me":
 			o := owner
 			if r.Header.Get("X-Api-Key") == "other" {
 				o = other
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"id": o})
-		case r.URL.Path == "/api/assets/"+id:
+		case "/api/assets/" + id:
 			_ = json.NewEncoder(w).Encode(map[string]any{"id": id, "ownerId": owner, "libraryId": nil, "checksum": base64.StdEncoding.EncodeToString(sum[:]), "type": "IMAGE", "originalMimeType": "image/webp", "originalFileName": "test.webp", "visibility": "timeline", "isTrashed": trash.Load(), "isOffline": false, "isEdited": false, "livePhotoVideoId": nil, "duration": nil})
-		case r.URL.Path == "/api/assets/"+id+"/metadata/"+prefix+m.SHA256:
+		case "/api/assets/" + id + "/metadata/" + prefix + m.SHA256:
 			if remove.Load() {
-				w.WriteHeader(404)
+				w.WriteHeader(http.StatusNotFound)
 				return
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"key": prefix + m.SHA256, "value": m})
 		default:
 			search.Add(1)
-			w.WriteHeader(500)
+			w.WriteHeader(http.StatusInternalServerError)
 		}
 	}))
 	defer s.Close()
