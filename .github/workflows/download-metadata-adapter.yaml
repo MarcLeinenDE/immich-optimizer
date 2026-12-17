@@ -52,12 +52,13 @@ jobs:
           mkdir -p stock/research
           cp -r research/downloadalias stock/research/
           gofmt -w stock/research/downloadalias/*.go
-          gofmt -d stock/e2e/download_metadata_adapter_test.go
           gofmt -w stock/e2e/download_metadata_adapter_test.go
+          echo 'Checking unchanged tracked stock files'
           git -C stock diff --exit-code HEAD
           git -C stock status --porcelain --untracked-files=all
           expected="$(printf '%s\n' e2e/download_metadata_adapter_test.go research/downloadalias/README.md research/downloadalias/alias.go research/downloadalias/alias_test.go research/downloadalias/native.go | sort)"
           actual="$(git -C stock ls-files --others --exclude-standard | sort)"
+          printf 'Expected untracked files:\n%s\nActual untracked files:\n%s\n' "$expected" "$actual"
           test "$actual" = "$expected"
           cd stock
           go vet -tags e2e ./e2e/
