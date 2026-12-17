@@ -1,0 +1,80 @@
+name: Download native duplicate contract
+
+# A single headless roundtrip against exact stock source. No publication,
+# Android emulator, private input or modification of tracked stock files.
+on:
+  push:
+    branches:
+      - research/download-native-duplicate-contract
+    paths:
+      - '.github/workflows/download-native-duplicate-contract.yaml'
+      - 'e2e/download_native_duplicate_contract_test.go'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: download-native-duplicate-contract
+  cancel-in-progress: false
+
+jobs:
+  roundtrip:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout test harness
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Checkout exact stock source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: miguelangel-nubla/immich-optimizer
+          ref: '86eb5c58af651e0febb8e517b4d9404cbe8254ac'
+          path: stock
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version-file: 'stock/go.mod'
+          cache: false
+
+      - name: Verify stock and inject test only
+        run: |
+          set -euo pipefail
+          test "$(git -C stock rev-parse HEAD)" = '86eb5c58af651e0febb8e517b4d9404cbe8254ac'
+          test -z "$(git -C stock status --porcelain)"
+          test ! -e stock/e2e/download_native_duplicate_contract_test.go
+          cp e2e/download_native_duplicate_contract_test.go stock/e2e/
+          gofmt -w stock/e2e/download_native_duplicate_contract_test.go
+          echo 'Checking unchanged tracked stock files'
+          git -C stock diff --exit-code HEAD
+          git -C stock status --porcelain --untracked-files=all
+          expected="$(printf '%s\n' e2e/download_native_duplicate_contract_test.go | sort)"
+          actual="$(git -C stock ls-files --others --exclude-standard | sort)"
+          printf 'Expected untracked files:\n%s\nActual untracked files:\n%s\n' "$expected" "$actual"
+          test "$actual" = "$expected"
+          cd stock
+          go vet -tags e2e ./e2e/
+
+      - name: Pull and verify official tool image
+        run: |
+          set -euo pipefail
+          image='ghcr.io/miguelangel-nubla/immich-optimizer@sha256:c6150eeee9c6d7f10d0a603224949611f0c46fe3f276772a6beb2c6e35ec9764'
+          docker pull --platform linux/amd64 "$image"
+          test "$(docker image inspect --format '{{.Architecture}}' "$image")" = amd64
+          test "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image")" = '86eb5c58af651e0febb8e517b4d9404cbe8254ac'
+          docker tag "$image" immich-optimizer:ci
+
+      - name: Native metadata roundtrip through real Immich
+        working-directory: stock
+        run: |
+          set -euo pipefail
+          log="$(mktemp)"
+          trap 'rm -f "$log"' EXIT
+          scripts/e2e-test.sh immich-optimizer:ci -v -run '^TestDownloadNativeDuplicateContract$' | tee "$log"
+          grep -E '^--- PASS: TestDownloadNativeDuplicateContract \([0-9.]+s\)$' "$log"
+          grep -F 'download native duplicate contract checks passed' "$log"
+          git diff --exit-code HEAD
