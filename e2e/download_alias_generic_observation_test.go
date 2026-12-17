@@ -88,5 +88,20 @@ tasks:
 	if count(off)!=0{t.Fatal("disabled download conversion proved alias")}
 	if !bytes.Equal(b,get(immichURL)){t.Fatal("observation changed original bytes")}
 	t.Log("disabled download conversion falls back")
+	// Native C can coexist with the original B. Its actual checksum wins,
+	// including when native C is in the trash. The shadow must stay silent.
+	status,out=u.upload(t,immichURL,p,"download.png",nil)
+	if status!=http.StatusCreated||out["id"]==a.ID||out["id"]==""{t.Fatalf("native C fixture: %d %v",status,out)}
+	cID:=out["id"]
+	u.waitReady(t,cID)
+	delete(env,"IO_PROXY_CONVERT_DOWNLOADS")
+	for _,trashed:=range []bool{false,true}{
+		if trashed{must(t,u.key,http.MethodDelete,"/assets",map[string]any{"ids":[]string{cID}},nil)}
+		container,endpoint:=startOptimizer(t,env,true,dir+":/test-profile:ro",sharedDir(t)+":/undone")
+		status,out=u.upload(t,endpoint,p,"download.png",nil)
+		if status!=http.StatusOK&&status!=http.StatusCreated{t.Fatalf("native C precedence shadow: %d %v",status,out)}
+		if count(container)!=0{t.Fatalf("native C was considered an alias (trashed=%v)",trashed)}
+	}
+	t.Log("active and trashed native C prevent alias observation; ordinary upload remains unchanged")
 	t.Log("download alias generic observation checks passed")
 }

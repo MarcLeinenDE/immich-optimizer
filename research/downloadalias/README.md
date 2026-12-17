@@ -72,3 +72,14 @@ adds a synthetic user-configurable WebP/PNG profile, not a required profile.
 This is observation only, not a guarantee of safe reuse for arbitrary tasks,
 video, RAW, motion or other complex images. The active upload policy, native
 C duplicate priority and reuse validation remain separate prerequisites.
+
+## Native preflight gate
+
+The shadow performs native bulk-upload-check using the actual uploaded SHA1
+before index lookup and checks C and B together after fresh byte proof. Any
+native C hit, including trash or an external library, suppresses the optional
+alias candidate. The B result must be the same active candidate ID. The native
+API requires upload permission; malformed or unexpected responses fail closed.
+This does not change ordinary upload behavior or reserve an asset atomically.
+No claim is made that the stock regular upload path itself prioritizes C over
+its converted output. Active upload policy and safe delivery remain separate.
