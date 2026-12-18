@@ -184,6 +184,7 @@ A motion photo is a photo with a short video embedded in the same file (Android/
 | `keep` | the file as it is, photo and video together (built-in default) |
 | `drop_video` | only the photo |
 | `drop_photo` | only the video, as an `.mp4` |
+| `skip` | nothing: the task is skipped for a detected motion photo |
 
 Set it at the top of the file as the default for all tasks, and on a task to override it:
 
@@ -203,12 +204,15 @@ tasks:
 
 **The bundled profiles set `drop_video`: keep the photo, drop the video.** A tasks file without the key keeps motion photos as they are.
 
+For example, set `motion_photos: skip` on a JPEG conversion task followed by an empty-command `keep` task to convert ordinary JPEGs but leave detected motion photos intact.
+
 **`keep` with a converting task rarely keeps the video.** Lossy encoders drop it without notice, and `cjxl --lossless_jpeg=1` hides it inside the output where Immich cannot play it. To really keep a motion photo intact, use `keep` on a passthrough task (empty command).
 
 How the setting applies:
 
 - It only affects motion photos. Every other file reaches the task unchanged.
 - When several tasks match a file, each one gets its input prepared by its own setting.
+- `skip` tries the next matching task without running the skipped command. Add a `keep` task with an empty command to preserve the original file, including its video. If every matching task is skipped, processing fails and the original goes to the undone folder.
 - With `drop_video` the motion flag is also switched off in the photo's metadata, so Immich does not look for a video that is gone.
 - With `drop_photo` the input is `{{.name}}.mp4`, so `{{.extension}}` is `mp4` in the command.
 - If all tasks fail, the **untouched original, video included**, is saved to the undone folder.

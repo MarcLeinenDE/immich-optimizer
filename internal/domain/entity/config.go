@@ -43,11 +43,13 @@ const (
 	MotionPhotosDropVideo = "drop_video"
 	// MotionPhotosDropPhoto passes only the video.
 	MotionPhotosDropPhoto = "drop_photo"
+	// MotionPhotosSkip leaves detected motion photos to the next task.
+	MotionPhotosSkip = "skip"
 )
 
 // ValidMotionPhotos reports whether v is one of the MotionPhotos* values.
 func ValidMotionPhotos(v string) bool {
-	return v == MotionPhotosKeep || v == MotionPhotosDropVideo || v == MotionPhotosDropPhoto
+	return v == MotionPhotosKeep || v == MotionPhotosDropVideo || v == MotionPhotosDropPhoto || v == MotionPhotosSkip
 }
 
 type Config struct {
